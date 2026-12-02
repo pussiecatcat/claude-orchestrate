@@ -28,7 +28,7 @@ export function run(kind) {
   const idField = { codex: 'threadId', agy: 'conversationId', claude: 'sessionId' }[kind];
   const result = { status: 'completed', finalMessage: '', eventsPath, stderrPath, touchedFiles: null, [idField]: `id-${kind}` };
   if (scenario === 'ok') {
-    result.finalMessage = `<<<SUMMARY>>>\nfake ${kind} ok\n<<<FULL>>>\nfull ${kind}`;
+    result.finalMessage = process.env[`FAKE_${K}_FINAL`] ?? `<<<SUMMARY>>>\nfake ${kind} ok\n<<<FULL>>>\nfull ${kind}`;
     if (kind === 'claude') result.usage = { input_tokens: 100, cache_read_input_tokens: 200, output_tokens: 50 };
   } else if (scenario === 'quota') {
     result.status = 'failed';
