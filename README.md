@@ -1,0 +1,62 @@
+# orchestrate — Claude 决策，其他模型执行
+
+一个 Claude Code skill：让 Claude 负责**规划、写任务说明、验收**，把读材料、写长文、写代码这些重活派给 **Codex（ChatGPT 订阅）**、**Gemini（Antigravity CLI）** 和 **DeepSeek（经 Claude Code CLI）**，按任务类型和难度分派，某家额度用完时**自动降级**到下一家。目标是在不降低质量的前提下省 Claude 的额度。
+
+*A Claude Code skill where Claude plans and verifies while Codex, Gemini (agy) and DeepSeek (via the claude CLI) do the heavy work, routed by task type and difficulty, with automatic fallback when a quota runs out.*
+
+## 为什么
+
+在作者自己的使用记录里，约 70% 的 Claude 额度花在「每一轮重读越来越长的上下文」上，大部分是读进来的课件图片和截图。所以省额度的关键是**让材料由执行者去读、只把精简结果交回 Claude**，并让会话保持短小。
+
+## 它做什么
+
+- **分工表**（`config/routing.json`）：读材料和易/中难度交给 Gemini，难活留给 Codex，DeepSeek 只在两家额度都用完时接手，且永远不接需要看图的活。交叉审一律换一家。
+- **自动降级**：识别 Codex 的 usage limit（含恢复时间）、agy 的资格/额度报错和「从未发出模型请求的卡住」、DeepSeek 的 402/429；记住每家什么时候恢复。
+- **DeepSeek 每日预算**（默认 10 元）：用余额接口按「当天起点余额 − 最新余额」计算（余额接口有几分钟延迟，单次前后相减不可靠），超出先问用户。
+- **安全写入**：不在 git 仓库的文件夹里，执行者在副本里工作；验收后 `--land` 才复制回去，若原文件在此期间被你改过会报冲突而不是覆盖。git 仓库里原地修改，只列出这次执行者造成的改动。
+- **精简回传**：执行者按两段格式回答，Claude 只拿到一段 JSON 摘要；完整内容和日志留在磁盘。
+- **防递归**：执行者环境带 `ORCH_ROLE=executor`，调度脚本拒绝再派活。
+
+## 安装
+
+```bash
+git clone https://github.com/pussiecatcat/claude-orchestrate.git ~/.claude/skills/orchestrate
+~/.claude/skills/orchestrate/install.sh                # 下载固定版本的 delegate-skills 中继
+~/.claude/skills/orchestrate/install.sh --global-rule  # 可选：在 ~/.claude/CLAUDE.md 加入「默认派活」规则
+```
+
+需要：Node ≥ 18、git，以及你想用的执行者：
+
+| 执行者 | 需要 |
+|---|---|
+| Codex | `codex` CLI，`codex login`（ChatGPT 账号） |
+| Gemini | Antigravity CLI `agy`；默认路径是 macOS Gemini App 内置的 `/Applications/Gemini.app/Contents/Helpers`，可在 `routing.json` 的 `bin_dir` 修改 |
+| DeepSeek | `claude` CLI 通过 `~/.claude/settings.json` 的 env 指向 `https://api.deepseek.com/anthropic`；预算统计从 `~/.deepseek/.env` 读 `DEEPSEEK_API_KEY` |
+
+## 用法
+
+装好后 Claude 会按 `SKILL.md` 自动使用。也可以手动调用：
+
+```bash
+node ~/.claude/skills/orchestrate/scripts/dispatch.mjs \
+  --type read-visual --level medium --brief brief.md --cd "./Lab4" --task lab4
+node ~/.claude/skills/orchestrate/scripts/dispatch.mjs --land <runId>
+```
+
+类型：`read-visual` `read-text` `write` `code` `review`；难度：`easy` `medium` `hard`。完整说明见 [SKILL.md](SKILL.md) 和 [references/](references/)。
+
+## 测试
+
+```bash
+cd ~/.claude/skills/orchestrate && npm test
+```
+
+测试只用 Node 内置模块，用假执行者模拟额度用完、卡住、超预算、冲突、并发等情况，不会调用真实 CLI。
+
+## 致谢
+
+执行层使用 [amElnagdy/delegate-skills](https://github.com/amElnagdy/delegate-skills)（MIT）的三个中继脚本，未做修改，由 `install.sh` 按固定 commit 下载。
+
+## License
+
+MIT

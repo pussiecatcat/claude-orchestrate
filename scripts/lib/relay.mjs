@@ -1,0 +1,91 @@
+import { spawn } from 'node:child_process';
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from 'node:fs';
+import { join } from 'node:path';
+import { vendorDir } from './config.mjs';
+
+export const relayScript = (kind) => join(vendorDir(), 'skills', `${kind}-delegate`, 'scripts', 'relay.mjs');
+
+const SESSION_FLAG = { codex: '--session', agy: '--conversation', claude: '--session' };
+const SESSION_FIELD = { codex: 'threadId', agy: 'conversationId', claude: 'sessionId' };
+
+export function buildRelayInvocation(spec, { briefPath, cd, outDir, readOnly, session, timeout, stallTimeout, gitRepo = true }, baseEnv = process.env) {
+  const args = [relayScript(spec.relay), '--brief', briefPath, '--cd', cd, '--out-dir', outDir];
+  if (timeout) args.push('--timeout', timeout);
+  if (spec.model) args.push('--model', spec.model);
+  if (spec.effort) args.push('--effort', spec.effort);
+  if (readOnly) args.push('--read-only');
+  // A resumed Codex run otherwise falls back to Codex's configured sandbox, which may be read-only.
+  else if (spec.relay === 'codex') args.push('--sandbox', 'workspace-write');
+  if (spec.relay === 'codex' && !gitRepo) args.push('--skip-git-repo-check');
+  if (spec.relay === 'agy' && stallTimeout) args.push('--stall-timeout', stallTimeout);
+  // agy's own print timeout defaults to 30m and would cut long runs short of --timeout.
+  if (spec.relay === 'agy' && timeout) args.push('--print-timeout', timeout);
+  if (session) args.push(SESSION_FLAG[spec.relay], session);
+
+  const env = { ...baseEnv, ORCH_ROLE: 'executor' };
+  if (spec.relay === 'agy' && spec.binDir) env.PATH = `${spec.binDir}:${baseEnv.PATH ?? ''}`;
+  // The desktop app's entrypoint makes the child claude CLI look for desktop auth ("Not logged in").
+  if (spec.relay === 'claude') delete env.CLAUDE_CODE_ENTRYPOINT;
+  return { cmd: process.execPath, args, env, outDir };
+}
+
+// The relay's own stdout/stderr go to <outDir>/relay-output.txt so a pre-run rejection
+// (bad flag, oversized brief) is still explainable when no result.json is written.
+export function runRelay(inv) {
+  mkdirSync(inv.outDir, { recursive: true });
+  const logPath = join(inv.outDir, 'relay-output.txt');
+  const fd = openSync(logPath, 'w');
+  return new Promise((resolve) => {
+    const child = spawn(inv.cmd, inv.args, { env: inv.env, stdio: ['ignore', fd, fd] });
+    let settled = false;
+    const done = (exitCode) => {
+      if (settled) return; // 'error' and 'exit' can both fire
+      settled = true;
+      closeSync(fd);
+      const file = join(inv.outDir, 'result.json');
+      let result = null;
+      try {
+        result = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
+      } catch { /* malformed result */ }
+      resolve({ exitCode, result, relayOutput: result ? '' : readTail(logPath).split('\n').filter(Boolean).slice(-8).join('\n') });
+    };
+    child.on('error', () => done(127));
+    child.on('exit', (code) => done(code ?? 1));
+  });
+}
+
+const MAX_TAIL = 2 * 1024 * 1024;
+function readTail(file) {
+  if (!file || !existsSync(file)) return '';
+  const fd = openSync(file, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    const len = Math.min(size, MAX_TAIL);
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, size - len);
+    return buf.toString('utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// agy has no events stream; its glog-style log marks errors/warnings with a leading "E"/"W"
+// (the real eligibility failure seen on this machine was a W line: "PERMISSION_DENIED ... Verify your account").
+const agyErrorLines = (logPath) => readTail(logPath).split('\n').filter((l) => /^[EW]\d{4}/.test(l)).join('\n');
+
+// The agy relay's marker for an actual model request in agy.log.
+const AGY_GENERATION_MARKER = 'streamGenerateContent';
+const countModelCalls = (logPath) => readTail(logPath).split(AGY_GENERATION_MARKER).length - 1;
+
+export function loadArtifacts(result, relayKind, relayOutput = '') {
+  if (!result) return { status: 'failed', eventsText: '', stderrText: '', errorText: `relay produced no result.json\n${relayOutput}`, finalMessage: '', sessionId: null, modelCalls: null };
+  return {
+    modelCalls: relayKind === 'agy' ? countModelCalls(result.logPath) : null,
+    status: result.status,
+    eventsText: readTail(result.eventsPath),
+    stderrText: readTail(result.stderrPath),
+    errorText: [result.error ?? '', relayKind === 'agy' ? agyErrorLines(result.logPath) : ''].join('\n'),
+    finalMessage: result.finalMessage ?? '',
+    sessionId: result[SESSION_FIELD[relayKind]] ?? null,
+  };
+}

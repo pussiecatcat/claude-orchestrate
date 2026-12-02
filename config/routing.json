@@ -1,0 +1,146 @@
+{
+  "version": 1,
+  "summary_max_chars": 1200,
+  "default_retry_minutes": 60,
+  "agy_stall_timeout": "10m",
+  "default_timeout": "2h",
+  "deepseek_daily_budget_cny": 10,
+  "read_only_types": [
+    "read-visual",
+    "read-text",
+    "review"
+  ],
+  "vision_types": [
+    "read-visual"
+  ],
+  "executors": {
+    "codex": {
+      "relay": "codex",
+      "vision": true,
+      "paid": false,
+      "levels": {
+        "easy": {
+          "effort": "low"
+        },
+        "medium": {
+          "effort": "medium"
+        },
+        "hard": {
+          "effort": "high"
+        }
+      }
+    },
+    "gemini": {
+      "relay": "agy",
+      "vision": true,
+      "paid": false,
+      "bin_dir": "/Applications/Gemini.app/Contents/Helpers",
+      "levels": {
+        "easy": {},
+        "medium": {},
+        "hard": {}
+      }
+    },
+    "deepseek": {
+      "relay": "claude",
+      "vision": false,
+      "paid": true,
+      "levels": {
+        "easy": {
+          "model": "deepseek-flash"
+        },
+        "medium": {
+          "model": "deepseek-v4-pro"
+        },
+        "hard": {
+          "model": "deepseek-v4-pro"
+        }
+      }
+    }
+  },
+  "routes": {
+    "read-visual": {
+      "*": [
+        "gemini",
+        "codex"
+      ]
+    },
+    "read-text": {
+      "*": [
+        "gemini",
+        "codex",
+        "deepseek"
+      ]
+    },
+    "write": {
+      "easy": [
+        "gemini",
+        "codex",
+        "deepseek"
+      ],
+      "medium": [
+        "gemini",
+        "codex",
+        "deepseek"
+      ],
+      "hard": [
+        "codex",
+        "gemini",
+        "deepseek"
+      ]
+    },
+    "code": {
+      "easy": [
+        "gemini",
+        "codex",
+        "deepseek"
+      ],
+      "medium": [
+        "gemini",
+        "codex",
+        "deepseek"
+      ],
+      "hard": [
+        "codex",
+        "gemini",
+        "deepseek"
+      ]
+    },
+    "review": {
+      "*": [
+        "codex",
+        "gemini",
+        "deepseek"
+      ]
+    }
+  },
+  "quota_patterns": {
+    "codex": {
+      "match": [
+        "usage limit"
+      ],
+      "reset": "try again at (\\d{1,2}:\\d{2}\\s?[AP]M)"
+    },
+    "agy": {
+      "match": [
+        "Eligibility check failed",
+        "Verify your account",
+        "RESOURCE_EXHAUSTED",
+        "quota exceeded",
+        "exceeded your current quota",
+        "rate limit"
+      ],
+      "reset": null
+    },
+    "claude": {
+      "match": [
+        "Insufficient Balance",
+        "API Error: 402",
+        "API Error: 429",
+        "rate limit"
+      ],
+      "reset": null
+    }
+  },
+  "staging_max_mb": 2048
+}
