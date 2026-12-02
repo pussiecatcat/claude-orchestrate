@@ -7,13 +7,30 @@ const FOOTER_BASE = [
   '## 报告格式（必须遵守）',
   `最终回答分两段：先写一行 ${SUMMARY_MARK}，接着是不超过 500 字的摘要（做了什么、结论、产物文件路径、「不确定 / 未能完成」小节）；再写一行 ${FULL_MARK}，接着是完整内容。读不到的内容写「未能读取」，不要编造。`,
 ];
-const FOOTER_READ = '完整内容里每条信息都要标出处（文件名 + 页码）；如果发现说明里的假设与材料矛盾，明确指出。';
-const FOOTER_REVIEW = '只读审查：输出问题清单，按严重程度排序，每条附位置；不要改写正文。';
 
-export function wrapBrief(body, { type } = {}) {
+const FOOTER_BY_TYPE = {
+  'read-visual': '完整内容里每条信息都要标出处（文件名 + 页码）；如果发现说明里的假设与材料矛盾，明确指出。',
+  'read-text': '完整内容里每条信息都要标出处（文件名 + 页码）；如果发现说明里的假设与材料矛盾，明确指出。',
+  review: [
+    '只读审查：输出问题清单，不要改写正文。每条分两级：',
+    '- 「必须改」：只有能说清具体怎么出错的才算——数值或结论与依据不符、漏了评分标准或技能要求里的必需项、会导致结果错误或数据丢失。写明位置、错在哪、依据是什么。',
+    '- 「建议」：表达、结构、可读性等其他意见。',
+    '没有「必须改」就明确写「必须改：无」。',
+  ].join('\n'),
+  plan: '独立给出你自己的方案，不要迎合说明里可能出现的倾向。写清：推荐方案、关键假设、主要风险、备选方案和取舍。',
+};
+
+// Each model's known weak spot, addressed in every brief it receives.
+const EXECUTOR_NOTES = {
+  gemini: '凡是推测出来、没有在材料或代码里直接核实的判断，句首标「推测：」；不要为了显得完整而补全材料里没有的内容。',
+  codex: '摘要用简明中文，先写结论，再写必要细节；不要堆术语、命令和文件清单。',
+  deepseek: '你看不到图片；遇到图片或图片化的 PDF，直接写「未能读取」，不要猜内容。',
+};
+
+export function wrapBrief(body, { type, executor } = {}) {
   const footer = [...FOOTER_BASE];
-  if (type === 'read-visual' || type === 'read-text') footer.push(FOOTER_READ);
-  if (type === 'review') footer.push(FOOTER_REVIEW);
+  if (FOOTER_BY_TYPE[type]) footer.push(FOOTER_BY_TYPE[type]);
+  if (EXECUTOR_NOTES[executor]) footer.push(EXECUTOR_NOTES[executor]);
   return `${HEADER}\n\n${body.trim()}\n\n${footer.join('\n')}\n`;
 }
 

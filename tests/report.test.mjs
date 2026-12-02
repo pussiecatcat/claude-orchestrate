@@ -10,10 +10,22 @@ test('wrapBrief adds the executor header and the read footer', () => {
   assert.ok(b.includes('标出处'));
 });
 
-test('review footer asks for an issue list only', () => {
+test('review footer asks for an issue list in two severity levels', () => {
   const b = wrapBrief('Y', { type: 'review' });
   assert.ok(b.includes('只读审查'));
+  assert.ok(b.includes('「必须改」') && b.includes('「建议」') && b.includes('必须改：无'));
   assert.ok(!b.includes('标出处'));
+});
+
+test('plan footer asks for an independent plan', () => {
+  assert.ok(wrapBrief('Z', { type: 'plan' }).includes('独立给出你自己的方案'));
+});
+
+test('each executor gets a note for its known weak spot', () => {
+  assert.ok(wrapBrief('W', { type: 'write', executor: 'gemini' }).includes('推测：'));
+  assert.ok(wrapBrief('W', { type: 'write', executor: 'codex' }).includes('先写结论'));
+  assert.ok(wrapBrief('W', { type: 'read-text', executor: 'deepseek' }).includes('看不到图片'));
+  assert.ok(!wrapBrief('W', { type: 'write' }).includes('推测：'));
 });
 
 test('splitReport separates the two parts', () => {

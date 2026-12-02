@@ -10,7 +10,7 @@
 | 耗时 | 10 分钟 | 4 分钟 | 14 分钟 |
 | 额度 | 很重（ChatGPT 订阅，偏紧） | 约 Codex 一半（Google 账号） | 按量付费，每日预算 10 元 |
 
-原则：Codex 质量最好但最吃额度，留给难活；Gemini 承担读材料和易、中两档；DeepSeek 只在两家额度都用完时接手，且不接需要看图的活。
+原则：Codex 质量最好但最吃额度，留给难活；Gemini 承担读材料、出方案和易、中两档；DeepSeek 只在两家额度都用完时接手，且不接需要看图的活。
 
 ## 执行顺序（额度用完时按顺序自动降级）
 
@@ -21,6 +21,7 @@
 | `write` | gemini → codex → deepseek | codex → gemini → deepseek |
 | `code` | gemini → codex → deepseek | codex → gemini → deepseek |
 | `review` | codex → gemini → deepseek（排除作者） | 同左 |
+| `plan` | gemini → codex → deepseek | 同左 |
 
 - `read-visual` 和带 `--vision` 的审查永远不会派给 DeepSeek（`vision: false`）。
 - 交叉审用 `--exclude <作者>`：作者是 Codex → Gemini 审；作者是 Gemini 或 DeepSeek → Codex 审。
@@ -29,10 +30,10 @@
 
 | 难度 | Codex | Gemini | DeepSeek |
 |---|---|---|---|
-| easy | effort low | 默认模型 | deepseek-flash |
-| medium | effort medium | 默认模型 | deepseek-v4-pro |
-| hard | effort high | 默认模型（High） | deepseek-v4-pro |
+| easy | effort low | gemini-4-hydrogen-low | deepseek-flash |
+| medium | effort medium | gemini-4-hydrogen-high | deepseek-v4-pro |
+| hard | effort high | gemini-4-hydrogen-xhigh | deepseek-v4-pro |
 
 ## 只读
 
-`read-visual`、`read-text`、`review` 一律只读。其余在 git 仓库里原地修改；不在 git 仓库里就在 `.orch/runs/<runId>/work-<执行者>/` 副本里改，验收后用 `--land` 复制回去。
+`read-visual`、`read-text`、`review`、`plan` 一律只读。其余在 git 仓库里原地修改；不在 git 仓库里就在 `.orch/runs/<runId>/work-<执行者>/` 副本里改，验收后用 `--land` 复制回去。

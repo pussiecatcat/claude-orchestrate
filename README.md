@@ -15,6 +15,9 @@
 - **DeepSeek 每日预算**（默认 10 元）：用余额接口按「当天起点余额 − 最新余额」计算（余额接口有几分钟延迟，单次前后相减不可靠），超出先问用户。
 - **安全写入**：不在 git 仓库的文件夹里，执行者在副本里工作；验收后 `--land` 才复制回去，若原文件在此期间被你改过会报冲突而不是覆盖。git 仓库里原地修改，只列出这次执行者造成的改动。
 - **精简回传**：执行者按两段格式回答，Claude 只拿到一段 JSON 摘要；完整内容和日志留在磁盘。
+- **大方案双份**：大的规划由 Claude 自己出一份，同时让外部模型只看用户原话**独立**出一份，再由 Claude 合并并说明取舍。
+- **审查分级、最多两轮**：审查意见分「必须改」和「建议」，只有能说清怎么出错的问题才挡住交付；两轮还过不去就交给用户决定。
+- **按模型的毛病定制说明**：Gemini 要把没核实的判断标「推测：」，Codex 要先写结论，DeepSeek 被提醒看不到图。
 - **防递归**：执行者环境带 `ORCH_ROLE=executor`，调度脚本拒绝再派活。
 
 ## 安装
@@ -43,7 +46,7 @@ node ~/.claude/skills/orchestrate/scripts/dispatch.mjs \
 node ~/.claude/skills/orchestrate/scripts/dispatch.mjs --land <runId>
 ```
 
-类型：`read-visual` `read-text` `write` `code` `review`；难度：`easy` `medium` `hard`。完整说明见 [SKILL.md](SKILL.md) 和 [references/](references/)。
+类型：`read-visual` `read-text` `write` `code` `review` `plan`；难度：`easy` `medium` `hard`。完整说明见 [SKILL.md](SKILL.md) 和 [references/](references/)。
 
 ## 测试
 

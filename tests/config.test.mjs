@@ -39,6 +39,14 @@ test('level settings are applied', () => {
   assert.equal(cx.effort, 'high');
 });
 
+test('plan goes to gemini first; gemini tiers follow difficulty', () => {
+  assert.deepEqual(names(resolveChain(r, 'plan', 'hard')), ['gemini', 'codex', 'deepseek']);
+  assert.equal(resolveChain(r, 'plan', 'easy')[0].model, 'gemini-4-hydrogen-low');
+  assert.equal(resolveChain(r, 'plan', 'medium')[0].model, 'gemini-4-hydrogen-high');
+  assert.equal(resolveChain(r, 'plan', 'hard')[0].model, 'gemini-4-hydrogen-xhigh');
+  assert.ok(r.read_only_types.includes('plan'));
+});
+
 test('unknown type or level throws', () => {
   assert.throws(() => resolveChain(r, 'bogus', 'easy'), /unknown type/);
   assert.throws(() => resolveChain(r, 'write', 'extreme'), /unknown level/);

@@ -247,3 +247,17 @@ test('in a git repo, a quota failure that left edits does not fall back onto the
   assert.match(r.json.reason, /git/);
   assert.equal(r.json.trail.length, 1);
 });
+
+test('plan runs read-only, and each executor gets its own brief', async () => {
+  const s = setup();
+  const r = await dispatch(base(s, 'plan', 'medium'), { ...s.env, FAKE_AGY_SCENARIO: 'quota' });
+  assert.equal(r.json.status, 'completed');
+  assert.equal(r.json.executor, 'codex');
+  const dir = runDirOf(s, r.json);
+  assert.ok(readFileSync(join(dir, 'gemini', 'brief.txt'), 'utf8').includes('推测：'));
+  const codexBrief = readFileSync(join(dir, 'codex', 'brief.txt'), 'utf8');
+  assert.ok(codexBrief.includes('先写结论') && codexBrief.includes('独立给出你自己的方案'));
+  const argv = JSON.parse(readFileSync(join(dir, 'codex', 'argv.json'), 'utf8'));
+  assert.ok(argv.includes('--read-only'));
+  assert.equal(r.json.staging, null);
+});

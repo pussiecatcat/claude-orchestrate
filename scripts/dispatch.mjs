@@ -120,8 +120,7 @@ async function main() {
   mkdirSync(runDir, { recursive: true });
   const { type, level } = values;
   const readOnly = !!values['read-only'] || routing.read_only_types.includes(type);
-  const briefPath = join(runDir, 'brief.txt');
-  writeFileSync(briefPath, wrapBrief(briefBody, { type }));
+  writeFileSync(join(runDir, 'brief-body.md'), briefBody);
 
   const summary = {
     status: 'failed', runId, type, level, cd, executor: null, model: null, paid: false, tokens: null, spentTodayCny: null,
@@ -213,6 +212,10 @@ async function main() {
       const gitBefore = gitRepo && !readOnly ? gitStatus(cd) : null;
 
       const outDir = join(runDir, spec.executor);
+      mkdirSync(outDir, { recursive: true });
+      // Per-executor brief: the shared body plus notes aimed at this model's known weak spots.
+      const briefPath = join(outDir, 'brief.txt');
+      writeFileSync(briefPath, wrapBrief(briefBody, { type, executor: spec.executor }));
       const inv = buildRelayInvocation(spec, {
         briefPath, cd: workCd, outDir, readOnly, session: session?.id ?? null, gitRepo,
         timeout, stallTimeout: routing.agy_stall_timeout,

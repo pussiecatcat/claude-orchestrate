@@ -19,14 +19,25 @@ description: Claude 规划和验收、外部模型（Codex / Gemini / DeepSeek�
 
 ## 2. 分类和定级
 
-- 类型 `--type`：`read-visual`（图片、图片化 PDF、截图、扫描件）· `read-text`（文本型 PDF、Markdown、代码、网页文本）· `write`（报告章节、文案、作文修改）· `code`（写代码、改文件、跑命令）· `review`（交叉审，只读）
+- 类型 `--type`：`read-visual`（图片、图片化 PDF、截图、扫描件）· `read-text`（文本型 PDF、Markdown、代码、网页文本）· `write`（报告章节、文案、作文修改）· `code`（写代码、改文件、跑命令）· `review`（交叉审，只读）· `plan`（独立出一份方案，只读，见下方「大方案双份」）
 - 难度 `--level`：`easy`（机械、规则明确、出错易发现）· `medium`（要理解但范围明确）· `hard`（影响结论或分数的核心部分、跨文件、需要推理）
 
-谁来做由 `config/routing.json` 决定（说明见 [references/routing.md](references/routing.md)）：读材料和易/中活优先 Gemini，难活优先 Codex，DeepSeek 只在前两家额度用完时接手且不碰看图的活。你不用自己选执行者。
+谁来做由 `config/routing.json` 决定（说明见 [references/routing.md](references/routing.md)）：读材料、出方案和易/中活优先 Gemini，难活优先 Codex，DeepSeek 只在前两家额度用完时接手且不碰看图的活。你不用自己选执行者。
+
+代码类只派**接口已经定死、相对独立的成块工作**；几十行的小改、修审查意见、要和别处来回对接口的改动自己做。
 
 ## 3. 写任务说明
 
-只写**任务正文**，存成一个文件（例如 `<工作目录>/.orch/<任务>/brief-<n>.md`）。调度脚本会自动加上「你是执行者」的开头和两段式报告格式的结尾。正文模板见 [references/brief-templates.md](references/brief-templates.md)。执行者看不到你的对话和技能，任务需要的一切都要写进去。
+只写**任务正文**，存成一个文件（例如 `<工作目录>/.orch/<任务>/brief-<n>.md`）。调度脚本会自动加上「你是执行者」的开头、两段式报告格式的结尾，以及针对该执行者毛病的提醒（Gemini 要标「推测：」，Codex 要先写结论，DeepSeek 看不到图）。正文模板见 [references/brief-templates.md](references/brief-templates.md)。执行者看不到你的对话和技能，任务需要的一切都要写进去，包括验收标准和**需要一起改的同类地方**。
+
+## 大方案双份
+
+遇到大的规划（报告或项目的整体结构、多阶段任务怎么拆、技术方案选型、长期会绑定的决定），你自己出一份方案，同时派一个 `--type plan` 让外部模型**独立**出一份：
+
+- 给它的说明里只放**用户的原话和必要背景**，不放你的草稿和倾向，免得它被带偏。
+- 两份由你合并：有分歧以材料、代码和数据为准；它标「推测：」的先核实。
+- 给用户一份最终方案，写明：两份一致的、采纳了对方的、没采纳的和理由；两边都有道理、定不下来的原样摆给用户拍板。
+- 小事自己想清楚就做，不用双份。
 
 ## 4. 派活（后台运行）
 
@@ -58,7 +69,9 @@ node ~/.claude/skills/orchestrate/scripts/dispatch.mjs --type <类型> --level <
 
 ## 6. 验收
 
-规则见 [references/review.md](references/review.md)。要点：易→看报告和改动列表；中→再抽查 1–2 处关键原文或重跑检查命令；难（以及 DeepSeek 做的中/难活）→再派一次交叉审：`--type review --exclude <作者>`。返工用 `--session <threadId>`（摘要 JSON 里的 `threadId` 已经是 `执行者:id` 格式），只发修改要求；不在 git 仓库时，返工会接着在上一次的副本里做，所以**返工前不要 land**，全部改完再 land 一次。
+规则见 [references/review.md](references/review.md)。要点：易→看报告和改动列表；中→再抽查 1–2 处关键原文或重跑检查命令；难（以及 DeepSeek 做的中/难活）→再派一次交叉审：`--type review --exclude <作者>`。Gemini 交回的东西里标了「推测：」的，先核实再用。
+
+交叉审只有「必须改」挡住交付，「建议」你自己判断要不要改。**同一份产物最多审两轮**：第二轮后还有「必须改」，就停下来把剩下的问题和你的看法交给用户决定，不要继续来回返工。返工用 `--session <threadId>`（摘要 JSON 里的 `threadId` 已经是 `执行者:id` 格式），只发修改要求；不在 git 仓库时，返工会接着在上一次的副本里做，所以**返工前不要 land**，全部改完再 land 一次。
 
 ## 7. 分段与交接
 
