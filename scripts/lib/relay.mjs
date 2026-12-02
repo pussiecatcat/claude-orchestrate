@@ -8,7 +8,7 @@ export const relayScript = (kind) => join(vendorDir(), 'skills', `${kind}-delega
 const SESSION_FLAG = { codex: '--session', agy: '--conversation', claude: '--session' };
 const SESSION_FIELD = { codex: 'threadId', agy: 'conversationId', claude: 'sessionId' };
 
-export function buildRelayInvocation(spec, { briefPath, cd, outDir, readOnly, session, timeout, stallTimeout, gitRepo = true }, baseEnv = process.env) {
+export function buildRelayInvocation(spec, { briefPath, cd, outDir, readOnly, session, timeout, stallTimeout, gitRepo = true, network = false }, baseEnv = process.env) {
   const args = [relayScript(spec.relay), '--brief', briefPath, '--cd', cd, '--out-dir', outDir];
   if (timeout) args.push('--timeout', timeout);
   if (spec.model) args.push('--model', spec.model);
@@ -17,6 +17,8 @@ export function buildRelayInvocation(spec, { briefPath, cd, outDir, readOnly, se
   // A resumed Codex run otherwise falls back to Codex's configured sandbox, which may be read-only.
   else if (spec.relay === 'codex') args.push('--sandbox', 'workspace-write');
   if (spec.relay === 'codex' && !gitRepo) args.push('--skip-git-repo-check');
+  // Web tasks: Codex needs network inside its workspace-write sandbox and live web search.
+  if (spec.relay === 'codex' && network && !readOnly) args.push('--network-access', '--web-search', 'live');
   if (spec.relay === 'agy' && stallTimeout) args.push('--stall-timeout', stallTimeout);
   // agy's own print timeout defaults to 30m and would cut long runs short of --timeout.
   if (spec.relay === 'agy' && timeout) args.push('--print-timeout', timeout);

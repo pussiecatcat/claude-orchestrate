@@ -261,3 +261,13 @@ test('plan runs read-only, and each executor gets its own brief', async () => {
   assert.ok(argv.includes('--read-only'));
   assert.equal(r.json.staging, null);
 });
+
+test('browse goes to codex with network access, writes into staging', async () => {
+  const s = setup();
+  const r = await dispatch(base(s, 'browse', 'medium'), { ...s.env, FAKE_CODEX_WRITE: 'shot.png' });
+  assert.equal(r.json.executor, 'codex');
+  const argv = JSON.parse(readFileSync(join(runDirOf(s, r.json), 'codex', 'argv.json'), 'utf8'));
+  assert.ok(argv.includes('--network-access'));
+  assert.deepEqual(r.json.files.added, ['shot.png']);
+  assert.ok(readFileSync(join(runDirOf(s, r.json), 'codex', 'brief.txt'), 'utf8').includes('不要登录'));
+});

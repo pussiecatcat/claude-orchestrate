@@ -8,7 +8,7 @@ export const SKILL_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', 
 export const orchHome = () => process.env.ORCH_HOME ?? join(homedir(), '.claude', 'orchestrator');
 export const vendorDir = () => process.env.ORCH_VENDOR_DIR ?? join(orchHome(), 'vendor', 'delegate-skills');
 
-export const TYPES = ['read-visual', 'read-text', 'write', 'code', 'review', 'plan'];
+export const TYPES = ['read-visual', 'read-text', 'write', 'code', 'review', 'plan', 'copy', 'browse'];
 export const LEVELS = ['easy', 'medium', 'hard'];
 
 export function loadRouting(file = process.env.ORCH_ROUTING ?? join(SKILL_DIR, 'config', 'routing.json')) {

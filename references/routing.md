@@ -22,8 +22,12 @@
 | `code` | gemini → codex → deepseek | codex → gemini → deepseek |
 | `review` | codex → gemini → deepseek（排除作者） | 同左 |
 | `plan` | gemini → codex → deepseek | 同左 |
+| `copy` | gemini → codex → deepseek | 同左 |
+| `browse` | codex → gemini | 同左 |
 
-- `read-visual` 和带 `--vision` 的审查永远不会派给 DeepSeek（`vision: false`）。
+- `read-visual`、`browse` 和带 `--vision` 的审查永远不会派给 DeepSeek（`vision: false`）。
+- `browse` 派给 Codex 时会打开联网（`--network-access`、`--web-search live`）。
+- 用户对审美提出更高要求时，视觉设计和前端样式由 Claude 亲自做，不走这张表。
 - 交叉审用 `--exclude <作者>`：作者是 Codex → Gemini 审；作者是 Gemini 或 DeepSeek → Codex 审。
 
 ## 档位
@@ -36,4 +40,4 @@
 
 ## 只读
 
-`read-visual`、`read-text`、`review`、`plan` 一律只读。其余在 git 仓库里原地修改；不在 git 仓库里就在 `.orch/runs/<runId>/work-<执行者>/` 副本里改，验收后用 `--land` 复制回去。
+`read-visual`、`read-text`、`review`、`plan`、`copy` 一律只读。其余在 git 仓库里原地修改；不在 git 仓库里就在 `.orch/runs/<runId>/work-<执行者>/` 副本里改，验收后用 `--land` 复制回去。

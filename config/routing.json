@@ -9,10 +9,12 @@
     "read-visual",
     "read-text",
     "review",
-    "plan"
+    "plan",
+    "copy"
   ],
   "vision_types": [
-    "read-visual"
+    "read-visual",
+    "browse"
   ],
   "executors": {
     "codex": {
@@ -126,6 +128,19 @@
         "codex",
         "deepseek"
       ]
+    },
+    "copy": {
+      "*": [
+        "gemini",
+        "codex",
+        "deepseek"
+      ]
+    },
+    "browse": {
+      "*": [
+        "codex",
+        "gemini"
+      ]
     }
   },
   "quota_patterns": {
@@ -156,5 +171,8 @@
       "reset": null
     }
   },
-  "staging_max_mb": 2048
+  "staging_max_mb": 2048,
+  "network_types": [
+    "browse"
+  ]
 }

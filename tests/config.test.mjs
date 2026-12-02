@@ -47,6 +47,13 @@ test('plan goes to gemini first; gemini tiers follow difficulty', () => {
   assert.ok(r.read_only_types.includes('plan'));
 });
 
+test('copy consults gemini first and is read-only; browse never reaches deepseek', () => {
+  assert.deepEqual(names(resolveChain(r, 'copy', 'medium')), ['gemini', 'codex', 'deepseek']);
+  assert.ok(r.read_only_types.includes('copy'));
+  assert.deepEqual(names(resolveChain(r, 'browse', 'medium')), ['codex', 'gemini']);
+  assert.ok(!r.read_only_types.includes('browse'));
+});
+
 test('unknown type or level throws', () => {
   assert.throws(() => resolveChain(r, 'bogus', 'easy'), /unknown type/);
   assert.throws(() => resolveChain(r, 'write', 'extreme'), /unknown level/);

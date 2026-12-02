@@ -49,6 +49,14 @@ test('agy print timeout follows --timeout instead of its own 30m default', () =>
   assert.equal(inv.args[inv.args.indexOf('--print-timeout') + 1], '2h');
 });
 
+test('browse runs give codex network access and live web search', () => {
+  const inv = buildRelayInvocation(execSpec(r, 'codex', 'medium'), { ...common(out()), network: true }, {});
+  assert.ok(inv.args.includes('--network-access'));
+  assert.equal(inv.args[inv.args.indexOf('--web-search') + 1], 'live');
+  const plain = buildRelayInvocation(execSpec(r, 'codex', 'medium'), common(out()), {});
+  assert.ok(!plain.args.includes('--network-access'));
+});
+
 test('agy session uses --conversation', () => {
   const inv = buildRelayInvocation(execSpec(r, 'gemini', 'easy'), { ...common(out()), session: 'c1' }, {});
   assert.equal(inv.args[inv.args.indexOf('--conversation') + 1], 'c1');

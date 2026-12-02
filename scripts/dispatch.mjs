@@ -218,7 +218,7 @@ async function main() {
       writeFileSync(briefPath, wrapBrief(briefBody, { type, executor: spec.executor }));
       const inv = buildRelayInvocation(spec, {
         briefPath, cd: workCd, outDir, readOnly, session: session?.id ?? null, gitRepo,
-        timeout, stallTimeout: routing.agy_stall_timeout,
+        timeout, stallTimeout: routing.agy_stall_timeout, network: (routing.network_types ?? []).includes(type),
       });
       const { result, relayOutput } = await runRelay(inv);
       const a = loadArtifacts(result, spec.relay, relayOutput);

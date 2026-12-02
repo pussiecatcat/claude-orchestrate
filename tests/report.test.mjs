@@ -28,6 +28,13 @@ test('each executor gets a note for its known weak spot', () => {
   assert.ok(!wrapBrief('W', { type: 'write' }).includes('推测：'));
 });
 
+test('copy footer: suggestions only, facts untouched; browse footer: no logins or submissions', () => {
+  const c = wrapBrief('C', { type: 'copy' });
+  assert.ok(c.includes('原文 → 建议改成 → 理由') && c.includes('不改动事实'));
+  const w = wrapBrief('B', { type: 'browse' });
+  assert.ok(w.includes('不要登录') && w.includes('付款') && w.includes('来源网址'));
+});
+
 test('splitReport separates the two parts', () => {
   assert.deepEqual(splitReport('<<<SUMMARY>>>\nshort\n<<<FULL>>>\nlong text', 1200), { summary: 'short', full: 'long text', formatWarning: false });
 });

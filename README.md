@@ -18,6 +18,9 @@
 - **大方案双份**：大的规划由 Claude 自己出一份，同时让外部模型只看用户原话**独立**出一份，再由 Claude 合并并说明取舍。
 - **审查分级、最多两轮**：审查意见分「必须改」和「建议」，只有能说清怎么出错的问题才挡住交付；两轮还过不去就交给用户决定。
 - **按模型的毛病定制说明**：Gemini 要把没核实的判断标「推测：」，Codex 要先写结论，DeepSeek 被提醒看不到图。
+- **文案顾问**：给人看的文字写好后，请 Gemini 逐条给出「原文 → 建议 → 理由」，不改事实和数字，由 Claude 核实后采纳。
+- **网页任务交给 Codex**：多步浏览和资料调研派给能控制浏览器的 Codex，禁止登录、提交、付款和发消息。
+- **审美要求高时 Claude 亲自做视觉**：用户对好看程度提出更高要求时，视觉设计和前端样式不外包。
 - **防递归**：执行者环境带 `ORCH_ROLE=executor`，调度脚本拒绝再派活。
 
 ## 安装
@@ -46,7 +49,7 @@ node ~/.claude/skills/orchestrate/scripts/dispatch.mjs \
 node ~/.claude/skills/orchestrate/scripts/dispatch.mjs --land <runId>
 ```
 
-类型：`read-visual` `read-text` `write` `code` `review` `plan`；难度：`easy` `medium` `hard`。完整说明见 [SKILL.md](SKILL.md) 和 [references/](references/)。
+类型：`read-visual` `read-text` `write` `code` `review` `plan` `copy` `browse`；难度：`easy` `medium` `hard`。完整说明见 [SKILL.md](SKILL.md) 和 [references/](references/)。
 
 ## 测试
 
