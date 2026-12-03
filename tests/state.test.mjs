@@ -1,3 +1,5 @@
+process.env.ORCH_ROUTING_LOCAL = new URL('./.routing-local-does-not-exist', import.meta.url).pathname;
+delete process.env.ORCH_ROUTING;
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -39,4 +41,18 @@ test('8 concurrent processes do not lose writes', async () => {
   const q = readJson(quotaFile(), null);
   assert.ok(q, 'quota.json parses');
   for (let i = 0; i < 8; i++) assert.ok(q[`par${i}`], `par${i} present`);
+});
+
+test('bad quota entries are available with warnings, while valid entries remain', async () => {
+  const { readQuota } = await import('../scripts/lib/state.mjs');
+  const { writeFileSync } = await import('node:fs');
+  assert.equal(isAvailable({ codex: { resetAt: 'garbage' } }, 'codex', new Date()), true);
+  writeJsonAtomic(quotaFile(), { codex: { resetAt: 'garbage' }, gemini: { resetAt: '2099-01-01T00:00:00Z' }, deepseek: null });
+  const warnings = [], q = readQuota(warnings);
+  assert.deepEqual(Object.keys(q), ['gemini']);
+  assert.equal(warnings.length, 2);
+  writeFileSync(quotaFile(), '{bad');
+  const more = [];
+  assert.deepEqual(readQuota(more), {});
+  assert.match(more[0], /无法读取/);
 });

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { vendorDir } from './config.mjs';
+import { readDeepseekKey } from './budget.mjs';
 
 export const relayScript = (kind) => join(vendorDir(), 'skills', `${kind}-delegate`, 'scripts', 'relay.mjs');
 
@@ -27,22 +28,38 @@ export function buildRelayInvocation(spec, { briefPath, cd, outDir, readOnly, se
   const env = { ...baseEnv, ORCH_ROLE: 'executor' };
   if (spec.relay === 'agy' && spec.binDir) env.PATH = `${spec.binDir}:${baseEnv.PATH ?? ''}`;
   // The desktop app's entrypoint makes the child claude CLI look for desktop auth ("Not logged in").
-  if (spec.relay === 'claude') delete env.CLAUDE_CODE_ENTRYPOINT;
+  if (spec.relay === 'claude') {
+    delete env.CLAUDE_CODE_ENTRYPOINT;
+    const key = readDeepseekKey(baseEnv.ORCH_DEEPSEEK_ENV);
+    if (key) {
+      env.ANTHROPIC_BASE_URL = 'https://api.deepseek.com/anthropic';
+      env.ANTHROPIC_AUTH_TOKEN = key;
+    }
+  }
   return { cmd: process.execPath, args, env, outDir };
 }
 
 // The relay's own stdout/stderr go to <outDir>/relay-output.txt so a pre-run rejection
 // (bad flag, oversized brief) is still explainable when no result.json is written.
-export function runRelay(inv) {
+export function runRelay(inv, { signal } = {}) {
   mkdirSync(inv.outDir, { recursive: true });
   const logPath = join(inv.outDir, 'relay-output.txt');
   const fd = openSync(logPath, 'w');
   return new Promise((resolve) => {
-    const child = spawn(inv.cmd, inv.args, { env: inv.env, stdio: ['ignore', fd, fd] });
+    const child = spawn(inv.cmd, inv.args, { env: inv.env, stdio: ['ignore', fd, fd], detached: process.platform !== 'win32' });
+    const kill = (sig) => {
+      try { if (process.platform === 'win32') child.kill(sig); else process.kill(-child.pid, sig); } catch { /* already exited */ }
+    };
+    let killTimer;
+    const abort = () => { kill('SIGTERM'); killTimer = setTimeout(() => kill('SIGKILL'), 500); };
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
     let settled = false;
     const done = (exitCode) => {
       if (settled) return; // 'error' and 'exit' can both fire
       settled = true;
+      clearTimeout(killTimer);
+      signal?.removeEventListener('abort', abort);
       closeSync(fd);
       const file = join(inv.outDir, 'result.json');
       let result = null;
@@ -57,18 +74,24 @@ export function runRelay(inv) {
 }
 
 const MAX_TAIL = 2 * 1024 * 1024;
-function readTail(file) {
-  if (!file || !existsSync(file)) return '';
-  const fd = openSync(file, 'r');
+export function readTail(file) {
+  if (!file) return '';
+  let fd;
   try {
+    fd = openSync(file, 'r');
     const size = fstatSync(fd).size;
     const len = Math.min(size, MAX_TAIL);
     const buf = Buffer.alloc(len);
     readSync(fd, buf, 0, len, size - len);
-    return buf.toString('utf8');
-  } finally {
-    closeSync(fd);
-  }
+    let text = buf.toString('utf8');
+    if (size > len) {
+      const prev = Buffer.alloc(1);
+      readSync(fd, prev, 0, 1, size - len - 1);
+      if (prev[0] !== 10) text = text.includes('\n') ? text.slice(text.indexOf('\n') + 1) : '';
+    }
+    return text;
+  } catch { return ''; }
+  finally { if (fd !== undefined) closeSync(fd); }
 }
 
 // agy has no events stream; its glog-style log marks errors/warnings with a leading "E"/"W"
@@ -77,7 +100,24 @@ const agyErrorLines = (logPath) => readTail(logPath).split('\n').filter((l) => /
 
 // The agy relay's marker for an actual model request in agy.log.
 const AGY_GENERATION_MARKER = 'streamGenerateContent';
-const countModelCalls = (logPath) => readTail(logPath).split(AGY_GENERATION_MARKER).length - 1;
+export function countModelCalls(logPath) {
+  if (!logPath) return null;
+  let fd;
+  try {
+    fd = openSync(logPath, 'r');
+    if (!fstatSync(fd).isFile()) return null;
+    const buf = Buffer.alloc(64 * 1024);
+    let carry = '', count = 0, n;
+    while ((n = readSync(fd, buf, 0, buf.length, null)) > 0) {
+      const text = carry + buf.toString('utf8', 0, n);
+      let at = 0, hit;
+      while ((hit = text.indexOf(AGY_GENERATION_MARKER, at)) !== -1) { count++; at = hit + AGY_GENERATION_MARKER.length; }
+      carry = text.slice(Math.max(at, text.length - AGY_GENERATION_MARKER.length + 1));
+    }
+    return count;
+  } catch { return null; }
+  finally { if (fd !== undefined) closeSync(fd); }
+}
 
 export function loadArtifacts(result, relayKind, relayOutput = '') {
   if (!result) return { status: 'failed', eventsText: '', stderrText: '', errorText: `relay produced no result.json\n${relayOutput}`, finalMessage: '', sessionId: null, modelCalls: null };

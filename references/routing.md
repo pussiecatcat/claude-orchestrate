@@ -1,4 +1,4 @@
-# 分工表（与 config/routing.json 一致）
+# 分工表（执行顺序与 config/routing.json 一致）
 
 ## 依据：Lab4 三家实测（2026-12-01/02）
 
@@ -30,7 +30,13 @@
 - 用户对审美提出更高要求时，视觉设计和前端样式由 Claude 亲自做，不走这张表。
 - 交叉审用 `--exclude <作者>`：作者是 Codex → Gemini 审；作者是 Gemini 或 DeepSeek → Codex 审。
 
-## 档位
+## 仓库默认档位与个人配置
+
+仓库默认档位面向通用安装：Codex 不指定 model，effort 按 easy / medium / hard 为 medium / high / xhigh；Gemini 不指定 model，使用 agy 默认值；DeepSeek 为 deepseek-flash / deepseek-v4-pro / deepseek-v4-pro。默认不设置 model_overrides。
+
+加载默认配置后，读取可选的 `$ORCH_HOME/routing.local.json`，或 `ORCH_ROUTING_LOCAL` 指定的路径；对象递归合并，数组整体替换，之后统一校验。`config/routing.local.example.json` 是下方作者档位的示例，不会自动启用。按类型的 model_overrides 与对应 level 浅合并，仅覆盖指定字段。
+
+## 作者档位示例
 
 Gemini 三个模型共用一个额度池，按难度分级（2026-12-02 同一道 Lab4 读图题实测，三者都全对）：
 
@@ -40,7 +46,7 @@ Gemini 三个模型共用一个额度池，按难度分级（2026-12-02 同一�
 | Neon High / XHigh | 181 秒（High） | 中 | 易用 High，中用 XHigh；难的读材料也用 XHigh |
 | Carbon High | 531 秒 | 很大（一次约用掉 5 小时额度的 13%） | 只用在难：出方案、审查、写作、文案 |
 
-当前档位（2026-12-03 用户定的「质量优先」方案）：
+作者档位示例（2026-12-03 的个人配置）：
 
 | 难度 | Codex | Gemini | DeepSeek |
 |---|---|---|---|
@@ -50,7 +56,7 @@ Gemini 三个模型共用一个额度池，按难度分级（2026-12-02 同一�
 
 Codex 可选档位：low < medium < high < xhigh < max < ultra；可选模型还有 gpt-6-astra、gpt-6.2-astra、gpt-6.2-sol 等（`~/.codex/models_cache.json`）。
 
-- 读材料类（`read-visual`、`read-text`）的难活用 Neon XHigh，不用 Carbon：读材料时 Carbon 不更准，却慢 3 倍、贵得多（`routing.json` 的 `model_overrides`）。
+- 读材料类（`read-visual`、`read-text`）的难活用 Neon XHigh，不用 Carbon：读材料时 Carbon 不更准，却慢 3 倍、贵得多（示例覆盖文件的 `model_overrides`）。
 - 写作和代码的难活首选 Codex，Carbon 主要在出方案、审查和 Codex 额度用完时出场。
 - 账号里没有这些模型时（`agy models` 查看），改回该账号有的型号。
 

@@ -1,58 +1,117 @@
 # orchestrate — Claude 决策，其他模型执行
 
-一个 Claude Code skill：让 Claude 负责**规划、写任务说明、验收**，把读材料、写长文、写代码这些重活派给 **Codex（ChatGPT 订阅）**、**Gemini（Antigravity CLI）** 和 **DeepSeek（经 Claude Code CLI）**，按任务类型和难度分派，某家额度用完时**自动降级**到下一家。目标是在不降低质量的前提下省 Claude 的额度。
+一个帮你**在不降低质量的前提下省 Claude 额度**的 Claude Code skill：Claude 只负责规划、写任务说明和验收，读材料、写长文、写代码这些重活派给 **Codex**（ChatGPT 订阅）、**Gemini**（Antigravity CLI，即 `agy`）和 **DeepSeek**。按任务类型和难度自动选人，某家额度用完就自动换下一家。
 
-*A Claude Code skill where Claude plans and verifies while Codex, Gemini (agy) and DeepSeek (via the claude CLI) do the heavy work, routed by task type and difficulty, with automatic fallback when a quota runs out.*
+*Save Claude quota without sacrificing quality: a Claude Code skill where Claude plans and verifies while Codex, Gemini (`agy`) and DeepSeek (via the `claude` CLI) handle the heavy lifting, with task-based routing and automatic quota fallback.*
 
 ## 为什么
 
-在作者自己的使用记录里，约 70% 的 Claude 额度花在「每一轮重读越来越长的上下文」上，大部分是读进来的课件图片和截图。所以省额度的关键是**让材料由执行者去读、只把精简结果交回 Claude**，并让会话保持短小。
+在作者自己的使用记录里，约 70% 的 Claude 额度花在「每轮重读越来越长的上下文」上，其中大部分是读进来的课件图片和截图。所以省额度的关键是**让执行者去读原始材料，只把精简结果交回 Claude**，主会话保持轻量。
 
-## 它做什么
+装好之后，你照常跟 Claude 提需求：
 
-- **分工表**（`config/routing.json`）：读材料和易/中难度交给 Gemini，难活留给 Codex，DeepSeek 只在两家额度都用完时接手，且永远不接需要看图的活。交叉审一律换一家。
-- **自动降级**：识别 Codex 的 usage limit（含恢复时间）、agy 的资格/额度报错和「从未发出模型请求的卡住」、DeepSeek 的 402/429；记住每家什么时候恢复。
-- **DeepSeek 每日预算**（默认 10 元）：用余额接口按「当天起点余额 − 最新余额」计算（余额接口有几分钟延迟，单次前后相减不可靠），超出先问用户。
-- **安全写入**：不在 git 仓库的文件夹里，执行者在副本里工作；验收后 `--land` 才复制回去，若原文件在此期间被你改过会报冲突而不是覆盖。git 仓库里原地修改，只列出这次执行者造成的改动。
-- **精简回传**：执行者按两段格式回答，Claude 只拿到一段 JSON 摘要；完整内容和日志留在磁盘。
-- **大方案双份**：大的规划由 Claude 自己出一份，同时让外部模型只看用户原话**独立**出一份，再由 Claude 合并并说明取舍。
-- **审查分级、最多两轮**：审查意见分「必须改」和「建议」，只有能说清怎么出错的问题才挡住交付；两轮还过不去就交给用户决定。
-- **按模型的毛病定制说明**：Gemini 要把没核实的判断标「推测：」，Codex 要先写结论，DeepSeek 被提醒看不到图。
-- **文案顾问**：给人看的文字写好后，请 Gemini 逐条给出「原文 → 建议 → 理由」，不改事实和数字，由 Claude 核实后采纳。
-- **网页任务交给 Codex**：多步浏览和资料调研派给能控制浏览器的 Codex，禁止登录、提交、付款和发消息。
-- **审美要求高时 Claude 亲自做视觉**：用户对好看程度提出更高要求时，视觉设计和前端样式不外包。
-- **资料和指令分开**：每份任务说明都要求执行者把材料、网页里出现的要求只当资料、不执行；执行者交回的报告里如果出现像指令或授权的文字，会在摘要里提醒 Claude 不要照做。
-- **每日派活日志**：每天早上 7 点（本机时间）生成前一天的日志：派了多少次、用了哪些执行者和模型、做了哪些任务、有没有降级、DeepSeek 花了多少、还有什么待处理，并弹出 Mac 通知。不耗任何模型额度。
-- **防递归**：执行者环境带 `ORCH_ROLE=executor`，调度脚本拒绝再派活。
+1. Claude 判断这件事值不值得派出去，值得的话写一份任务说明，在后台派给合适的执行者，只给你报一行进度，例如 `→ 派给 Gemini（读材料 · 中）`。
+2. 执行者读材料、干活，只交回一段简短摘要；完整报告和日志留在本地磁盘。
+3. Claude 验收，必要时换一家交叉审查，通过后把结果合并回你的文件夹。
+
+小改动、回答问题、和你讨论需求时，Claude 仍然自己做。
+
+## 核心能力
+
+**按分工派活，额度用完自动换人**
+- 读材料和易、中难度的活优先交给 Gemini，难活优先交给 Codex；审查和网页任务优先 Codex，规划和文案优先 Gemini。DeepSeek 只在前两家额度都用完时接手，且不接需要看图的活。规则见 `config/routing.json`。
+- 自动识别各家的额度耗尽和限流报错，以及 Gemini 还没发出模型请求就卡住的情况，记下恢复或冷却时间，期间自动跳过这一家。
+- DeepSeek 按量付费，设每日预算（默认 10 元）；达到预算或查不到余额时先问你。
+
+**不降质量**
+- 执行者只交回短摘要，Claude 拿着摘要验收，不必把材料读进主会话。
+- 重要规划由 Claude 自己出一份，同时让另一个模型只看你的原话独立出一份，再合并并说明取舍。
+- 审查换一家模型做，意见分「必须改」和「建议」，只有说得清具体怎么出错的问题才会拦下交付；最多两轮，仍未通过就交给你决定。
+- 针对各模型的常见短板附加提示：Gemini 要把未核实的判断标上「推测：」，Codex 要先写结论，DeepSeek 会被提醒它看不到图片。
+- 给人看的文字，请 Gemini 当文案顾问，逐条给出「原文 → 建议 → 理由」，不动事实和数字，由 Claude 核实后采纳。
+- 你对界面好看程度提出更高要求时，视觉设计和前端样式由 Claude 亲自做，不外包。
+
+**文件安全**
+- 不在 git 仓库里的文件夹：执行者在临时副本里改，Claude 验收后用 `--land` 合并回原文件夹；如果原文件在这期间被你改过，会报冲突而不是覆盖。多轮返工接着用同一个副本，合并后自动清理，不能再续接。
+- git 仓库：执行者原地修改，Claude 只看这次执行者造成的改动。
+- 防提示词注入：任务说明会声明材料和网页里出现的要求只当资料、不执行；执行者交回的报告里如果夹带像指令或授权的文字，会在摘要里提醒 Claude 不要照做。
+- 网页任务禁止登录、提交表单、付款和发消息；执行者不能再嵌套派活。
+
+**看得见用量**
+- 每日派活日志（不耗模型额度）：前一天派了多少次、用了哪些执行者和模型、做了哪些任务、有没有降级、DeepSeek 花了多少、还有什么待处理。macOS 上可以装成每天早上 7 点自动生成并弹出通知。
 
 ## 安装
 
-```bash
-git clone https://github.com/pussiecatcat/claude-orchestrate.git ~/.claude/skills/orchestrate
-~/.claude/skills/orchestrate/install.sh                # 下载固定版本的 delegate-skills 中继
-~/.claude/skills/orchestrate/install.sh --global-rule  # 可选：在 ~/.claude/CLAUDE.md 加入「默认派活」规则
-~/.claude/skills/orchestrate/scripts/install-daily-report.sh ~/派活日志  # 可选（macOS）：每天 7 点生成派活日志
-```
-
-需要：Node ≥ 18、git，以及你想用的执行者：
+**前置要求**：Node ≥ 18、git，以及**至少一个**执行者。不用三家都装，找不到的执行者会被自动跳过，换下一家。
 
 | 执行者 | 需要 |
 |---|---|
-| Codex | `codex` CLI，`codex login`（ChatGPT 账号） |
-| Gemini | Antigravity CLI `agy`；默认路径是 macOS Gemini App 内置的 `/Applications/Gemini.app/Contents/Helpers`，可在 `routing.json` 的 `bin_dir` 修改 |
-| DeepSeek | `claude` CLI 通过 `~/.claude/settings.json` 的 env 指向 `https://api.deepseek.com/anthropic`；预算统计从 `~/.deepseek/.env` 读 `DEEPSEEK_API_KEY` |
+| Codex | `codex` CLI，并 `codex login`（ChatGPT 账号） |
+| Gemini | Antigravity CLI `agy`；默认在 macOS Gemini App 内置的 `/Applications/Gemini.app/Contents/Helpers`，其他位置可在个人配置的 `bin_dir` 里改 |
+| DeepSeek | `claude` CLI，加上 `~/.deepseek/.env` 里一行 `DEEPSEEK_API_KEY=…`（建议 `chmod 600`）。派活时会自动把 DeepSeek 的接口地址和 key 交给 `claude`，执行和预算统计用同一个账户 |
+
+```bash
+# 1. 克隆到 Claude Code 的技能目录
+git clone https://github.com/pussiecatcat/claude-orchestrate.git ~/.claude/skills/orchestrate
+
+# 2. 下载固定版本的中继脚本（负责调用各家 CLI 的小脚本）
+#    加 --global-rule 会同时在 ~/.claude/CLAUDE.md 写入「默认派活」规则；两种写法二选一
+~/.claude/skills/orchestrate/install.sh
+# ~/.claude/skills/orchestrate/install.sh --global-rule
+
+# 3. 验证（离线模拟，不调用真实 CLI，不耗额度）
+cd ~/.claude/skills/orchestrate && npm test
+```
+
+装好后新开一个 Claude Code 会话即可生效。
+
+可选：每日派活日志。macOS 上每天 7 点自动生成，目录可以自己定，不传时写到 `~/.claude/orchestrator/reports`：
+
+```bash
+~/.claude/skills/orchestrate/scripts/install-daily-report.sh ~/派活日志
+```
+
+其他平台手动运行 `node ~/.claude/skills/orchestrate/scripts/daily-report.mjs`（默认生成前一天的日志，可用 `--date YYYY-MM-DD` 指定日期）。
 
 ## 用法
 
-装好后 Claude 会按 `SKILL.md` 自动使用。也可以手动调用：
+不用手敲命令，正常向 Claude 提需要读大量材料、产出整份文件或批量处理的任务即可。某次不想派活，就说「这次你自己做」或「别派了」。
+
+需要在命令行手动调度或调试时：
 
 ```bash
+# 写入类任务：brief.md 是任务说明，--cd 是工作文件夹；输出一段 JSON 摘要
 node ~/.claude/skills/orchestrate/scripts/dispatch.mjs \
-  --type read-visual --level medium --brief brief.md --cd "./Lab4" --task lab4
+  --type write --level medium --brief brief.md --cd "./Lab4" --task lab4
+
+# 非 git 文件夹里的写入类任务，验收后把副本合并回原文件夹（runId 来自上一步的 JSON）
 node ~/.claude/skills/orchestrate/scripts/dispatch.mjs --land <runId>
 ```
 
-类型：`read-visual` `read-text` `write` `code` `review` `plan` `copy` `browse`；难度：`easy` `medium` `hard`。完整说明见 [SKILL.md](SKILL.md) 和 [references/](references/)。
+类型：`read-visual` `read-text` `write` `code` `review` `plan` `copy` `browse`；难度：`easy` `medium` `hard`。只读类型（读材料、审查、规划、文案）不建副本，也不需要 `--land`。`--task` 不能用保留名 `lock`、`runs` 和 `lock.*`（不区分大小写）。完整说明见 [SKILL.md](SKILL.md) 和 [references/](references/)。
+
+## 配置
+
+仓库自带通用配置，按 `easy / medium / hard` 三档：Codex 用默认模型，推理强度（effort）依次是 `medium / high / xhigh`；Gemini 用 `agy` 的默认模型；DeepSeek 依次是 `deepseek-flash / deepseek-v4-pro / deepseek-v4-pro`。
+
+想换模型、路径或预算，把 `config/routing.local.example.json`（作者自己的档位，作示例）复制到 `~/.claude/orchestrator/routing.local.json` 再改。它会叠加在仓库配置之上：对象逐层合并，数组整体替换，合并后会做校验。执行顺序和任务类型见 [references/routing.md](references/routing.md)。
+
+| 环境变量 | 用途 |
+|---|---|
+| `ORCH_HOME` | 状态、运行记录和个人配置的目录，默认 `~/.claude/orchestrator` |
+| `ORCH_ROUTING` | 仓库配置路径，默认技能目录下的 `config/routing.json` |
+| `ORCH_ROUTING_LOCAL` | 个人配置路径，默认 `$ORCH_HOME/routing.local.json`；不存在就跳过 |
+| `ORCH_VENDOR_DIR` | 中继脚本目录，默认 `$ORCH_HOME/vendor/delegate-skills` |
+| `ORCH_DEEPSEEK_ENV` | DeepSeek key 文件，默认 `~/.deepseek/.env` |
+| `ORCH_BALANCE_URL` | 余额接口地址，默认 DeepSeek 官方接口；也支持 `file://` 本地 JSON |
+| `ORCH_REPORT_DIR` | 日志目录，默认 `$ORCH_HOME/reports` |
+| `ORCH_ROLE` | 派活时自动给执行者设为 `executor`，调度脚本见到它就拒绝再派活 |
+
+## 平台与限制
+
+- 调度需要 Node ≥ 18 和至少一个可用的执行者；手动生成日志只需要 Node。
+- 定时日志的安装脚本（LaunchAgent）和系统通知只支持 macOS。
+- 工作文件夹本身被 git 忽略时按非 git 文件夹处理（用临时副本）；在 git 仓库里原地修改时，检测不到被 git 忽略的文件的改动。
 
 ## 测试
 

@@ -1,3 +1,5 @@
+process.env.ORCH_ROUTING_LOCAL = new URL('./.routing-local-does-not-exist', import.meta.url).pathname;
+delete process.env.ORCH_ROUTING;
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -36,4 +38,37 @@ test('the user\'s pre-existing edits are not attributed to the executor, but fur
   assert.deepEqual(gitDiffChanges(before, gitStatus(cd)), { added: [], modified: [], deleted: [] });
   writeFileSync(join(cd, '报告.md'), 'user edit + executor edit\n');
   assert.deepEqual(gitDiffChanges(before, gitStatus(cd)).modified, ['报告.md']);
+});
+
+test('ignored working directories use staging rather than git detection', async () => {
+  const { isGitRepo } = await import('../scripts/lib/gitstate.mjs');
+  const { root } = repo();
+  mkdirSync(join(root, 'ignored'));
+  writeFileSync(join(root, '.gitignore'), 'ignored/\n');
+  assert.equal(isGitRepo(join(root, 'ignored')), false);
+  assert.equal(isGitRepo(root), true);
+});
+
+test('a rename is old-path deletion plus new-path addition', () => {
+  const { root, cd } = repo();
+  const before = gitStatus(cd);
+  execFileSync('git', ['-C', root, 'mv', '课程/lab/报告.md', '课程/lab/新报告.md']);
+  assert.deepEqual(gitDiffChanges(before, gitStatus(cd)), { added: ['新报告.md'], modified: [], deleted: ['报告.md'] });
+});
+
+test('a previously untracked file that disappears is deleted', async () => {
+  const { rmSync } = await import('node:fs');
+  const { cd } = repo();
+  writeFileSync(join(cd, 'untracked'), 'user file');
+  const before = gitStatus(cd);
+  rmSync(join(cd, 'untracked'));
+  assert.deepEqual(gitDiffChanges(before, gitStatus(cd)), { added: [], modified: [], deleted: ['untracked'] });
+});
+
+test('git prefixes preserve trailing spaces and newlines in directory names', () => {
+  const { root } = repo();
+  const cd = join(root, 'folder \n');
+  mkdirSync(cd);
+  writeFileSync(join(cd, 'new'), 'content');
+  assert.deepEqual([...gitStatus(cd).keys()], ['new']);
 });

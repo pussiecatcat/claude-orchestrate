@@ -52,14 +52,36 @@ export const quotaFile = () => join(stateDir(), 'quota.json');
 export function isAvailable(quotaState, executor, now) {
   const e = quotaState?.[executor];
   if (!e?.resetAt) return true;
-  return now.getTime() >= new Date(e.resetAt).getTime();
+  const reset = Date.parse(e.resetAt);
+  return !Number.isFinite(reset) || now.getTime() >= reset;
 }
 
-export async function markExhausted(executor, resetAt, now) {
+export async function markExhausted(executor, resetAt, now, warnings = []) {
   const file = quotaFile();
   await withFileLock(`${file}.lock`, () => {
-    const q = readJson(file, {});
+    const q = readQuota(warnings);
     q[executor] = { exhaustedAt: now.toISOString(), resetAt: resetAt.toISOString() };
     writeJsonAtomic(file, q);
   });
+}
+
+export function readQuota(warnings = []) {
+  const file = quotaFile();
+  let q;
+  try { q = JSON.parse(readFileSync(file, 'utf8')); }
+  catch (err) {
+    if (err.code !== 'ENOENT') warnings.push(`额度记录无法读取，已忽略坏条目：${file}（${err.message}）`);
+    return {};
+  }
+  if (!q || typeof q !== 'object' || Array.isArray(q)) {
+    warnings.push(`额度记录格式错误，已忽略：${file}`);
+    return {};
+  }
+  const valid = {};
+  for (const [name, entry] of Object.entries(q)) {
+    if (!entry || typeof entry !== 'object' || !Number.isFinite(Date.parse(entry.resetAt))) {
+      warnings.push(`额度记录 ${name} 的 resetAt 无效，视为可用：${file}`);
+    } else valid[name] = entry;
+  }
+  return valid;
 }

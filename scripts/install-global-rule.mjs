@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Install (or refresh) the orchestrate block in ~/.claude/CLAUDE.md. Only the text between the
 // markers is ever touched. Usage: node install-global-rule.mjs [path-to-CLAUDE.md]
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const BEGIN = '<!-- orchestrate:begin -->';
@@ -25,15 +26,19 @@ export function installRule(file) {
   const old = existsSync(file) ? readFileSync(file, 'utf8') : '';
   const i = old.indexOf(BEGIN);
   const j = old.indexOf(END);
+  if ((i === -1) !== (j === -1) || (j !== -1 && j < i) || old.split(BEGIN).length > 2 || old.split(END).length > 2) throw new Error(`BEGIN/END 标记不成对：${file}`);
   let next;
   if (i !== -1 && j > i) next = old.slice(0, i) + BLOCK + old.slice(j + END.length);
   else if (old.trim()) next = `${old.replace(/\s*$/, '')}\n\n${BLOCK}\n`;
   else next = `${BLOCK}\n`;
-  writeFileSync(file, next);
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${randomBytes(8).toString('hex')}`;
+  try { writeFileSync(tmp, next); renameSync(tmp, file); } finally { rmSync(tmp, { force: true }); }
   return file;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const target = process.argv[2] ?? join(homedir(), '.claude', 'CLAUDE.md');
-  console.log(`installed orchestrate rule into ${installRule(target)}`);
+  try { console.log(`installed orchestrate rule into ${installRule(target)}`); }
+  catch (err) { process.stderr.write(`${err.message}\n`); process.exitCode = 1; }
 }

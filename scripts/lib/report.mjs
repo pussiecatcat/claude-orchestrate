@@ -81,3 +81,10 @@ export function splitReport(finalText, maxChars) {
   }
   return { summary, full, formatWarning };
 }
+
+// First meaningful line of the brief body, for the daily log.
+export function briefTitle(body) {
+  const lines = body.split('\n').map((l) => l.replace(/^#+\s*/, '').trim()).filter(Boolean);
+  const i = lines.findIndex((l) => ['目标', '审查对象', '用户的原话', '读者和目的'].includes(l));
+  return (lines[i >= 0 && lines[i + 1] ? i + 1 : 0] ?? '').slice(0, 80);
+}

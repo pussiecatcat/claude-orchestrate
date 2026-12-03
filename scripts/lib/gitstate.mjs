@@ -18,7 +18,7 @@ function contentHash(abs) {
 // stay readable), renames are keyed by the new path, and the dispatcher's own .orch/ is excluded.
 // The content hash lets a file the user had already modified still show up if the executor edits it.
 export function gitStatus(cd) {
-  const prefix = git(cd, ['rev-parse', '--show-prefix']).trim();
+  const prefix = git(cd, ['rev-parse', '--show-prefix']).replace(/\r?\n$/, '');
   const parts = git(cd, ['status', '--porcelain=v1', '-z', '-uall', '--', '.']).split('\0');
   const out = new Map();
   for (let i = 0; i < parts.length; i++) {
@@ -26,10 +26,15 @@ export function gitStatus(cd) {
     if (entry.length < 4) continue;
     const code = entry.slice(0, 2);
     const repoPath = entry.slice(3);
-    if (code[0] === 'R' || code[0] === 'C') i++; // next field is the old path
+    const renamed = code.includes('R');
+    const old = (renamed || code.includes('C')) ? parts[++i] : null;
+    if (renamed && old?.startsWith(prefix)) {
+      const relOld = old.slice(prefix.length);
+      if (relOld !== '.orch' && !relOld.startsWith('.orch/')) out.set(relOld, { code: ' D', sha1: null });
+    }
     const rel = repoPath.startsWith(prefix) ? repoPath.slice(prefix.length) : repoPath;
     if (rel === '.orch' || rel.startsWith('.orch/')) continue;
-    out.set(rel, { code, sha1: contentHash(join(cd, rel)) });
+    out.set(rel, { code: renamed || code.includes('C') ? 'A ' : code, sha1: contentHash(join(cd, rel)) });
   }
   return out;
 }
@@ -44,8 +49,20 @@ export function gitDiffChanges(before, after) {
     else modified.push(rel);
   }
   // a file the user had dirty that the executor restored to HEAD
-  for (const rel of before.keys()) if (!after.has(rel)) modified.push(rel);
+  for (const [rel, prev] of before) if (!after.has(rel)) {
+    if (prev.code.includes('?')) deleted.push(rel);
+    else modified.push(rel);
+  }
   return { added: added.sort(), modified: modified.sort(), deleted: deleted.sort() };
 }
 
 export const hasChanges = (d) => d.added.length + d.modified.length + d.deleted.length > 0;
+
+export function isGitRepo(dir) {
+  try {
+    if (git(dir, ['rev-parse', '--is-inside-work-tree']).replace(/\r?\n$/, '') !== 'true') return false;
+    try { git(dir, ['check-ignore', '--quiet', '--', '.']); return false; }
+    catch (err) { if (err.status !== 1) return false; }
+    return true;
+  } catch { return false; }
+}

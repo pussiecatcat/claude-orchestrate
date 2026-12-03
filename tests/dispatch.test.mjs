@@ -1,27 +1,17 @@
+process.env.ORCH_ROUTING_LOCAL = new URL('./.routing-local-does-not-exist', import.meta.url).pathname;
+delete process.env.ORCH_ROUTING;
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { createServer } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const DISPATCH = fileURLToPath(new URL('../scripts/dispatch.mjs', import.meta.url));
 const FAKE_VENDOR = fileURLToPath(new URL('./fake-vendor', import.meta.url));
 const STATE_URL = new URL('../scripts/lib/state.mjs', import.meta.url).href;
 const LOCK_URL = new URL('../scripts/lib/lock.mjs', import.meta.url).href;
-
-// Scripted DeepSeek balance endpoint: each request pops the next value.
-const balances = [];
-const server = createServer((req, res) => {
-  const v = balances.length ? balances.shift() : 5;
-  res.setHeader('content-type', 'application/json');
-  res.end(JSON.stringify({ is_available: true, balance_infos: [{ currency: 'CNY', total_balance: String(v) }] }));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const BALANCE_URL = `http://127.0.0.1:${server.address().port}/user/balance`;
-test.after(() => server.close());
 
 function setup() {
   const home = mkdtempSync(join(tmpdir(), 'orch-home-'));
@@ -32,13 +22,15 @@ function setup() {
   writeFileSync(brief, '把结果写进 out.md');
   const envFile = join(home, '.env');
   writeFileSync(envFile, 'DEEPSEEK_API_KEY=sk-test\n');
+  const balanceFile = join(home, 'balance.json');
+  writeBalance(balanceFile, 5);
   const env = {
     ...process.env,
-    ORCH_HOME: home, ORCH_VENDOR_DIR: FAKE_VENDOR, ORCH_BALANCE_URL: BALANCE_URL, ORCH_DEEPSEEK_ENV: envFile,
+    ORCH_HOME: home, ORCH_VENDOR_DIR: FAKE_VENDOR, ORCH_BALANCE_URL: pathToFileURL(balanceFile).href, ORCH_DEEPSEEK_ENV: envFile,
     FAKE_CODEX_SCENARIO: 'ok', FAKE_AGY_SCENARIO: 'ok', FAKE_CLAUDE_SCENARIO: 'ok',
   };
   delete env.ORCH_ROLE;
-  return { home, cd, brief, env };
+  return { home, cd, brief, env, balanceFile };
 }
 
 function dispatch(args, env) {
@@ -91,12 +83,12 @@ test('deepseek over the daily budget needs approval; approved run reports tokens
   // started the day at 20 CNY, last seen 10 -> 10 spent today
   writeFileSync(join(s.home, 'state', 'spend.json'), JSON.stringify({ [localDate(new Date())]: { dayStart: 20, last: 10 } }));
   const env = { ...s.env, FAKE_AGY_SCENARIO: 'quota', FAKE_CODEX_SCENARIO: 'quota' };
-  balances.push(10);
+  writeBalance(s.balanceFile, 10);
   const r = await dispatch(base(s, 'write', 'easy'), env);
   assert.equal(r.json.status, 'needs_approval');
   assert.equal(r.json.spentTodayCny, 10);
 
-  balances.push(10, 9.5);
+  env.FAKE_CLAUDE_BALANCE = '9.5';
   const r2 = await dispatch(base(s, 'write', 'easy', ['--approve-paid']), env);
   assert.equal(r2.json.status, 'completed', JSON.stringify(r2.json));
   assert.equal(r2.json.executor, 'deepseek');
@@ -107,7 +99,7 @@ test('deepseek over the daily budget needs approval; approved run reports tokens
 
 test('an unreachable balance API asks for approval instead of spending blindly', async () => {
   const s = setup();
-  const env = { ...s.env, FAKE_AGY_SCENARIO: 'quota', FAKE_CODEX_SCENARIO: 'quota', ORCH_BALANCE_URL: 'http://127.0.0.1:9/nope' };
+  const env = { ...s.env, FAKE_AGY_SCENARIO: 'quota', FAKE_CODEX_SCENARIO: 'quota', ORCH_BALANCE_URL: pathToFileURL(join(s.home, 'no-balance.json')).href };
   const r = await dispatch(base(s, 'write', 'easy'), env);
   assert.equal(r.json.status, 'needs_approval');
   assert.match(r.json.reason, /余额/);
@@ -290,5 +282,365 @@ test('run summaries carry what the daily log needs', async () => {
   assert.equal(r.json.task, 'lab4');
   assert.ok(r.json.startedAt && r.json.finishedAt);
   assert.equal(typeof r.json.durationSec, 'number');
-  assert.equal(r.json.model, 'gemini-4-neon-xhigh');
+  assert.equal(r.json.model, null);
+});
+
+function writeBalance(file, value) { writeFileSync(file, JSON.stringify({ balance_infos: [{ currency: 'CNY', total_balance: String(value) }] })); }
+
+test('--task rejects traversal and non-single names before writing', async () => {
+  const s = setup();
+  for (const name of ['.', '..', '../escape', '/absolute', 'nested/task', 'a b', 'a'.repeat(65), '', '🧪']) {
+    const r = await dispatch(base(s, 'write', 'easy', ['--task', name]), s.env);
+    assert.equal(r.code, 2, name + ': ' + r.out);
+  }
+  const ok = await dispatch(base(s, 'read-text', 'easy', ['--task', '报告_1.v-2']), s.env);
+  assert.equal(ok.json.status, 'completed');
+  const { symlinkSync } = await import('node:fs');
+  const outside = mkdtempSync(join(tmpdir(), 'task-outside-'));
+  symlinkSync(outside, join(s.cd, '.orch', 'linked-task'));
+  const linked = await dispatch(base(s, 'read-text', 'easy', ['--task', 'linked-task']), s.env);
+  assert.equal(linked.code, 2);
+  assert.match(linked.err, /最终路径/);
+});
+
+test('--session obeys exclusions, type routes, and explicit vision requirements', async () => {
+  const s = setup();
+  for (const [type, session, extra] of [['write', 'gemini:x', ['--exclude', 'gemini']], ['browse', 'deepseek:x', []], ['write', 'deepseek:x', ['--vision']]]) {
+    const r = await dispatch(base(s, type, 'easy', ['--session', session, ...extra]), s.env);
+    assert.equal(r.code, 2, r.out);
+  }
+  const config = JSON.parse(readFileSync(new URL('../config/routing.json', import.meta.url)));
+  config.routes['read-visual']['*'].push('deepseek');
+  const file = join(s.home, 'routing.json');
+  writeFileSync(file, JSON.stringify(config));
+  assert.equal((await dispatch(base(s, 'read-visual', 'hard', ['--session', 'deepseek:x']), { ...s.env, ORCH_ROUTING: file })).code, 2);
+});
+
+test('session history binds canonical working directories', async () => {
+  const s = setup();
+  const r1 = await dispatch(base(s, 'write', 'easy'), { ...s.env, FAKE_AGY_WRITE: 'a' });
+  const elsewhere = mkdtempSync(join(tmpdir(), 'other-work-'));
+  const cross = await dispatch(base({ ...s, cd: elsewhere }, 'write', 'easy', ['--session', r1.json.threadId]), s.env);
+  assert.equal(cross.code, 2);
+  assert.match(cross.err, /跨工作目录/);
+  const { symlinkSync } = await import('node:fs');
+  const alias = join(s.home, 'alias');
+  symlinkSync(s.cd, alias);
+  const same = await dispatch(base({ ...s, cd: alias }, 'write', 'easy', ['--session', r1.json.threadId]), s.env);
+  assert.equal(same.json.staging, r1.json.staging);
+});
+
+test('only newest lineage run lands once, marks all runs and removes the copy', async () => {
+  const s = setup();
+  const a = (await dispatch(base(s, 'write', 'easy'), { ...s.env, FAKE_AGY_WRITE: 'a' })).json;
+  const b = (await dispatch(base(s, 'write', 'easy', ['--session', a.threadId]), { ...s.env, FAKE_AGY_WRITE: 'b' })).json;
+  const old = await dispatch(['--land', a.runId], s.env);
+  assert.equal(old.json.status, 'failed');
+  assert.match(old.json.reason, new RegExp(b.runId));
+  assert.equal(existsSync(join(s.cd, 'a')), false);
+  assert.equal((await dispatch(['--land', b.runId], s.env)).json.status, 'landed');
+  assert.equal(existsSync(b.staging), false);
+  const summaries = [a, b].map((r) => JSON.parse(readFileSync(join(runDirOf(s, r), 'summary.json'), 'utf8')));
+  assert.ok(summaries[0].landedAt);
+  assert.equal(summaries[0].landedAt, summaries[1].landedAt);
+  assert.equal((await dispatch(['--land', a.runId], s.env)).json.status, 'failed');
+  assert.equal((await dispatch(base(s, 'write', 'easy', ['--session', a.threadId]), s.env)).code, 2);
+});
+
+test('session quota exhaustion is failed with guidance and retry time, also when cached', async () => {
+  const s = setup();
+  const args = base(s, 'write', 'easy', ['--session', 'gemini:quota-session']);
+  for (let i = 0; i < 2; i++) {
+    const r = await dispatch(args, { ...s.env, FAKE_AGY_SCENARIO: 'quota' });
+    assert.equal(r.json.status, 'failed');
+    assert.match(r.json.reason, /续接的执行者额度用完，可不带 --session 重新派活换一家/);
+    assert.ok(r.json.retryAt);
+    assert.equal(r.json.trail.length, 1);
+  }
+});
+
+test('bad config exits 2 and corrupt state is surfaced in budget or warnings', async () => {
+  const s = setup();
+  const config = join(s.home, 'bad-routing.json');
+  writeFileSync(config, '{');
+  const bad = await dispatch(base(s, 'write', 'easy'), { ...s.env, ORCH_ROUTING: config });
+  assert.equal(bad.code, 2);
+  assert.ok(bad.err.includes(config));
+  mkdirSync(join(s.home, 'state'), { recursive: true });
+  writeFileSync(join(s.home, 'state/quota.json'), '{');
+  const quota = await dispatch(base(s, 'read-text', 'easy'), s.env);
+  assert.equal(quota.json.status, 'completed');
+  assert.ok(quota.json.warnings.some((w) => /额度记录无法读取/.test(w)));
+  writeFileSync(join(s.home, 'state/spend.json'), '{');
+  const spend = await dispatch(base(s, 'write', 'easy', ['--exclude', 'gemini', '--exclude', 'codex']), s.env);
+  assert.equal(spend.json.status, 'needs_approval');
+  assert.match(spend.json.reason, /预算记录/);
+});
+
+test('materials summary is readable in the writable staging copy and warnings name omitted links', async () => {
+  const s = setup();
+  await dispatch(base(s, 'read-text', 'easy', ['--task', 'materials']), s.env);
+  const { symlinkSync } = await import('node:fs');
+  symlinkSync(join(s.cd, 'notes.md'), join(s.cd, 'absolute-link'));
+  const r = await dispatch(base(s, 'write', 'easy', ['--task', 'materials']), s.env);
+  assert.equal(readFileSync(join(r.json.staging, '.orch/materials/materials-summary.md'), 'utf8'), 'full agy\n');
+  assert.ok(r.json.warnings.some((w) => w.includes('absolute-link')));
+  assert.deepEqual(r.json.files, { added: [], modified: [], deleted: [] });
+});
+
+test('read-only dispatch fails a fake write instead of modifying the workspace', async () => {
+  const s = setup();
+  const r = await dispatch(base(s, 'review', 'easy'), { ...s.env, FAKE_CODEX_WRITE: 'should-not-exist' });
+  assert.equal(r.json.status, 'failed');
+  assert.equal(existsSync(join(s.cd, 'should-not-exist')), false);
+});
+
+for (const signal of ['SIGINT', 'SIGTERM']) test(`${signal} stops the relay, writes one failed summary, and releases the lock`, async () => {
+  const s = setup();
+  const p = spawn(process.execPath, [DISPATCH, ...base(s, 'write', 'hard')], { env: { ...s.env, FAKE_CODEX_SCENARIO: 'hang', FAKE_CODEX_WRITE: 'partial' } });
+  let stdout = '', stderr = '';
+  p.stdout.on('data', (d) => stdout += d);
+  p.stderr.on('data', (d) => stderr += d);
+  const exited = new Promise((r) => p.on('exit', (code) => r(code)));
+  const { readdirSync } = await import('node:fs');
+  let relayPid;
+  try {
+    for (let i = 0; i < 250 && !relayPid; i++) {
+      try {
+        const day = readdirSync(join(s.home, 'runs'))[0];
+        const id = readdirSync(join(s.home, 'runs', day))[0];
+        relayPid = JSON.parse(readFileSync(join(s.home, 'runs', day, id, 'codex/env.json'), 'utf8')).pid;
+      } catch { /* wait until fake relay is running */ }
+      if (!relayPid) await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(relayPid, stderr);
+    p.kill(signal);
+    const code = await exited;
+    assert.equal(code, signal === 'SIGINT' ? 130 : 143);
+    const summary = JSON.parse(stdout);
+    assert.equal(summary.status, 'failed');
+    assert.ok(summary.reason.includes(signal));
+    assert.deepEqual(summary.files.added, ['partial']);
+    assert.equal(existsSync(join(s.cd, '.orch/lock')), false);
+    assert.equal(JSON.parse(readFileSync(join(runDirOf(s, summary), 'summary.json'), 'utf8')).reason, summary.reason);
+    assert.throws(() => process.kill(relayPid, 0), { code: 'ESRCH' });
+  } finally { try { p.kill('SIGKILL'); } catch {} }
+});
+
+test('--help remains available in an executor environment', async () => {
+  const s = setup();
+  const help = await dispatch(['--help'], { ...s.env, ORCH_ROLE: 'executor' });
+  assert.equal(help.code, 0);
+  assert.match(help.out, /用法/);
+});
+
+test('a quota-stopped rework still carries the full cumulative lineage diff for land', async () => {
+  const s = setup();
+  const a = (await dispatch(base(s, 'write', 'easy'), { ...s.env, FAKE_AGY_WRITE: 'a' })).json;
+  const b = (await dispatch(base(s, 'write', 'easy', ['--session', a.threadId]), { ...s.env, FAKE_AGY_SCENARIO: 'quota', FAKE_AGY_WRITE: 'b' })).json;
+  assert.equal(b.status, 'failed');
+  assert.equal(b.staging, a.staging);
+  assert.deepEqual(b.files.added, ['a', 'b']);
+  const c = (await dispatch(base(s, 'write', 'easy', ['--session', a.threadId]), s.env)).json;
+  assert.equal(c.status, 'failed');
+  assert.deepEqual(c.files.added, ['a', 'b']);
+  assert.equal((await dispatch(['--land', c.runId], s.env)).json.status, 'landed');
+  assert.ok(existsSync(join(s.cd, 'a')) && existsSync(join(s.cd, 'b')));
+});
+
+test('dispatch uses a staging copy for a directory ignored by its parent git repository', async () => {
+  const s = gitSetup();
+  writeFileSync(join(s.cd, '.gitignore'), 'ignored/\n');
+  const ignored = join(s.cd, 'ignored'); mkdirSync(ignored);
+  const r = await dispatch(base({ ...s, cd: ignored }, 'write', 'easy'), { ...s.env, FAKE_AGY_WRITE: 'out' });
+  assert.ok(r.json.staging);
+  assert.equal(existsSync(join(ignored, 'out')), false);
+  assert.deepEqual(r.json.files.added, ['out']);
+});
+
+test('reserved task names are usage errors for both writing and read-only tasks', async () => {
+  const s = setup();
+  for (const type of ['write', 'read-text']) for (const task of ['lock', 'LOCK', 'runs', 'Runs', 'lock.takeover', 'LoCk.release-x']) {
+    const r = await dispatch(base(s, type, 'easy', ['--task', task]), s.env);
+    assert.equal(r.code, 2, JSON.stringify(r));
+  }
+});
+
+test('busy session retries and read-only runs cannot hide the writable staging lineage', async () => {
+  const s = setup();
+  const a = (await dispatch(base(s, 'write', 'easy'), { ...s.env, FAKE_AGY_WRITE: 'a' })).json;
+  const { acquireDirLock } = await import(LOCK_URL);
+  const lock = acquireDirLock(s.cd, 'other');
+  const busy = await dispatch(base(s, 'write', 'easy', ['--session', a.threadId]), s.env);
+  lock.release();
+  assert.equal(busy.json.status, 'busy');
+  assert.equal(busy.json.threadId, null);
+  const b = (await dispatch(base(s, 'write', 'easy', ['--session', a.threadId]), { ...s.env, FAKE_AGY_WRITE: 'b' })).json;
+  assert.equal(b.staging, a.staging);
+  assert.deepEqual(b.files.added, ['a', 'b']);
+  const ro = await dispatch(base(s, 'review', 'easy', ['--session', a.threadId]), s.env);
+  assert.equal(ro.json.status, 'completed');
+  assert.equal(ro.json.staging, null);
+  const c = (await dispatch(base(s, 'write', 'easy', ['--session', a.threadId]), { ...s.env, FAKE_AGY_WRITE: 'c' })).json;
+  assert.equal(c.staging, a.staging);
+  assert.deepEqual(c.files.added, ['a', 'b', 'c']);
+});
+
+test('landed session history cannot be hidden by newer records without staging', async () => {
+  const s = setup();
+  const a = (await dispatch(base(s, 'write', 'easy'), { ...s.env, FAKE_AGY_WRITE: 'a' })).json;
+  const ro = await dispatch(base(s, 'review', 'easy', ['--session', a.threadId]), s.env);
+  assert.equal(ro.json.staging, null);
+  assert.equal((await dispatch(['--land', a.runId], s.env)).json.status, 'landed');
+  for (const type of ['write', 'review']) {
+    const r = await dispatch(base(s, type, 'easy', ['--session', a.threadId]), s.env);
+    assert.equal(r.code, 2);
+    assert.match(r.err, /land.*不带 --session/);
+  }
+});
+
+test('missing staging and landed sibling lineages reject session continuation as usage errors', async () => {
+  const { rmSync } = await import('node:fs');
+  for (const scenario of ['missing', 'landed-sibling', 'landed-without-staging']) {
+    const s = setup();
+    const a = (await dispatch(base(s, 'write', 'easy'), { ...s.env, FAKE_AGY_WRITE: 'a' })).json;
+    if (scenario === 'missing') rmSync(a.staging, { recursive: true });
+    else {
+      const sibling = { ...a, runId: a.runId.slice(0, -8) + 'ffffffff', startedAt: new Date(Date.now() + 1000).toISOString(), threadId: scenario === 'landed-sibling' ? 'gemini:other-thread' : a.threadId, landedAt: new Date().toISOString() };
+      if (scenario === 'landed-without-staging') sibling.staging = null;
+      const dir = runDirOf(s, sibling); mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'summary.json'), JSON.stringify(sibling));
+    }
+    const r = await dispatch(base(s, 'write', 'easy', ['--session', a.threadId]), s.env);
+    assert.equal(r.code, 2, scenario + ': ' + r.out);
+    assert.match(r.err, /不带 --session/);
+  }
+});
+
+test('git session continuation still works without staging', async () => {
+  const s = gitSetup();
+  const a = (await dispatch(base(s, 'write', 'easy'), s.env)).json;
+  const b = (await dispatch(base(s, 'write', 'easy', ['--session', a.threadId]), { ...s.env, FAKE_AGY_WRITE: 'new' })).json;
+  assert.equal(b.status, 'completed');
+  assert.equal(b.staging, null);
+  assert.deepEqual(b.files.added, ['new']);
+});
+
+test('quota thread ids and result paths do not leak into all_exhausted or needs_approval summaries', async () => {
+  for (const status of ['all_exhausted', 'needs_approval', 'no_executor']) {
+    const s = setup();
+    mkdirSync(join(s.home, 'state'));
+    writeFileSync(join(s.home, 'state/quota.json'), JSON.stringify({ gemini: { resetAt: '2099-01-01T00:00:00Z' } }));
+    if (status === 'no_executor') {
+      s.env.ORCH_DEEPSEEK_ENV = join(s.home, 'missing-key');
+      s.env.FAKE_CODEX_SCENARIO = 'unavailable';
+      // No quota entries: both earlier executors are unavailable.
+      writeFileSync(join(s.home, 'state/quota.json'), '{}');
+      s.env.FAKE_AGY_SCENARIO = 'unavailable';
+    } else s.env.FAKE_CODEX_SCENARIO = 'quota';
+    if (status === 'needs_approval') writeFileSync(s.balanceFile, '{');
+    const args = status === 'all_exhausted' ? ['--exclude', 'deepseek'] : [];
+    const r = await dispatch(base(s, 'write', 'hard', args), s.env);
+    assert.equal(r.json.status, status, r.out);
+    const firstResult = JSON.parse(readFileSync(join(runDirOf(s, r.json), 'codex/result.json'), 'utf8'));
+    assert.equal(firstResult.threadId, 'id-codex'); // The discarded executor really emitted an id.
+    assert.equal(r.json.threadId, null);
+    assert.equal(r.json.resultPath, null);
+    assert.equal(r.json.model, null);
+    assert.equal(r.json.effort, null);
+    assert.equal(r.json.executor, status === 'needs_approval' ? 'deepseek' : null);
+  }
+});
+
+test('fallback warnings deduplicate all omitted multi-hop links', async () => {
+  const { symlinkSync } = await import('node:fs');
+  const s = setup();
+  symlinkSync(join(s.cd, 'notes.md'), join(s.cd, 'abs'));
+  symlinkSync('abs', join(s.cd, 'rel'));
+  symlinkSync('../Lab4/notes.md', join(s.cd, 'return'));
+  const r = await dispatch(base(s, 'write', 'hard'), { ...s.env, FAKE_CODEX_SCENARIO: 'quota' });
+  assert.equal(r.json.status, 'completed');
+  const warnings = r.json.warnings.filter((w) => w.includes('没有放进副本'));
+  assert.equal(warnings.length, 1);
+  assert.ok(warnings[0].includes('abs') && warnings[0].includes('rel') && warnings[0].includes('return'));
+});
+
+test('land reports unsafe executor-created links as failed and leaves all target files unchanged', async () => {
+  const { symlinkSync } = await import('node:fs');
+  const s = setup();
+  const r = (await dispatch(base(s, 'write', 'easy'), s.env)).json;
+  const workName = r.staging.split('/').at(-1);
+  writeFileSync(join(r.staging, 'notes.md'), 'executor version');
+  symlinkSync(`../${workName}/notes.md`, join(r.staging, 'leak'));
+  r.files = { added: ['leak'], modified: ['notes.md'], deleted: [] };
+  writeFileSync(join(runDirOf(s, r), 'summary.json'), JSON.stringify(r));
+  const landed = await dispatch(['--land', r.runId], s.env);
+  assert.equal(landed.json.status, 'failed');
+  assert.match(landed.json.reason, /unsafe source link/);
+  assert.equal(readFileSync(join(s.cd, 'notes.md'), 'utf8'), 'base\n');
+  assert.equal(existsSync(join(s.cd, 'leak')), false);
+});
+
+test('release failures appear in warnings or stderr without a second JSON document', async () => {
+  const s = setup(), hook = join(s.home, 'release-failure.cjs');
+  writeFileSync(hook, `const fs = require('node:fs'); const original = fs.rmSync; fs.rmSync = function(path, ...args) { if (String(path).includes('lock.release-')) throw new Error('release fault'); return original(path, ...args); }; require('node:module').syncBuiltinESMExports();`);
+  const env = { ...s.env, NODE_OPTIONS: `--require=${hook}`, FAKE_AGY_WRITE: 'new' };
+  const r = await dispatch(base(s, 'write', 'easy'), env);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json.status, 'completed', r.out);
+  assert.ok(r.json.warnings.some((w) => w.includes('release fault')));
+  const saved = JSON.parse(readFileSync(join(runDirOf(s, r.json), 'summary.json'), 'utf8'));
+  assert.deepEqual(saved.warnings, r.json.warnings);
+  assert.equal(existsSync(join(s.cd, '.orch/lock')), false);
+  const landed = await dispatch(['--land', r.json.runId], env);
+  assert.equal(landed.code, 0, landed.err);
+  assert.equal(landed.json.status, 'landed', landed.out);
+  assert.match(landed.err, /release fault/);
+  assert.equal(existsSync(join(s.cd, '.orch/lock')), false);
+});
+
+for (const signal of ['SIGINT', 'SIGTERM']) test(`paid ${signal} skips post-run balance lock and exits promptly`, async () => {
+  const s = setup();
+  const env = { ...s.env, FAKE_CLAUDE_SCENARIO: 'hang' };
+  const p = spawn(process.execPath, [DISPATCH, ...base(s, 'write', 'easy', ['--exclude', 'codex', '--exclude', 'gemini'])], { env });
+  let out = '', err = '';
+  p.stdout.on('data', (b) => out += b); p.stderr.on('data', (b) => err += b);
+  const exited = new Promise((r) => p.on('exit', (code) => r(code)));
+  const { readdirSync, rmSync } = await import('node:fs');
+  const balanceLock = join(s.home, 'state/spend.json.lock');
+  let timer;
+  try {
+    let ready = false;
+    for (let i = 0; i < 250 && !ready; i++) {
+      try {
+        const day = readdirSync(join(s.home, 'runs'))[0], id = readdirSync(join(s.home, 'runs', day))[0];
+        ready = existsSync(join(s.home, 'runs', day, id, 'deepseek/env.json'));
+      } catch {}
+      if (!ready) await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.ok(ready, err);
+    mkdirSync(balanceLock); // A second observation would now wait up to thirty seconds.
+    p.kill(signal);
+    const code = await Promise.race([exited, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('signal exit blocked on balance')), 2000); })]);
+    assert.equal(code, signal === 'SIGINT' ? 130 : 143, err);
+    const summary = JSON.parse(out);
+    assert.equal(summary.status, 'failed');
+    assert.ok(summary.reason.includes(signal));
+    assert.ok(!summary.warnings.some((w) => w.includes('执行后预算')));
+    assert.equal(existsSync(join(s.cd, '.orch/lock')), false);
+  } finally { clearTimeout(timer); p.kill('SIGKILL'); rmSync(balanceLock, { recursive: true, force: true }); }
+});
+
+test('legacy busy records without staging cannot hide unlanded or landed copies', async () => {
+  for (const landed of [false, true]) {
+    const s = setup();
+    const a = (await dispatch(base(s, 'write', 'easy'), { ...s.env, FAKE_AGY_WRITE: 'a' })).json;
+    const busy = { ...a, runId: a.runId.slice(0, -8) + 'eeeeeeee', startedAt: new Date(Date.now() + 1000).toISOString(), status: 'busy', staging: null, manifestPath: null };
+    const dir = runDirOf(s, busy); mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'summary.json'), JSON.stringify(busy));
+    if (landed) assert.equal((await dispatch(['--land', a.runId], s.env)).json.status, 'landed');
+    const r = await dispatch(base(s, 'write', 'easy', ['--session', a.threadId]), s.env);
+    if (landed) { assert.equal(r.code, 2); assert.match(r.err, /不带 --session/); }
+    else { assert.equal(r.json.status, 'completed'); assert.equal(r.json.staging, a.staging); assert.deepEqual(r.json.files.added, ['a']); }
+  }
 });

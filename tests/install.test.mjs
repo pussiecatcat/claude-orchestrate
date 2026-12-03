@@ -1,3 +1,5 @@
+process.env.ORCH_ROUTING_LOCAL = new URL('./.routing-local-does-not-exist', import.meta.url).pathname;
+delete process.env.ORCH_ROUTING;
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -34,4 +36,70 @@ test('replaces an old block in place', () => {
   const s = readFileSync(f, 'utf8');
   assert.ok(!s.includes('旧内容'));
   assert.ok(s.startsWith('前\n') && s.trimEnd().endsWith('后'));
+});
+
+test('global rule creates nested parents and rejects incomplete or duplicate markers without changing data', () => {
+  const nested = join(mkdtempSync(join(tmpdir(), 'orch-inst-')), 'parent/nested/CLAUDE.md');
+  installRule(nested);
+  assert.ok(readFileSync(nested, 'utf8').includes(BEGIN));
+  for (const bad of [`prefix\n${BEGIN}`, `${END}\nsuffix`, `${END}\n${BEGIN}`, `${BEGIN}\n${END}\n${BEGIN}\n${END}`]) {
+    const file = tmp(); writeFileSync(file, bad);
+    assert.throws(() => installRule(file), /不成对/);
+    assert.equal(readFileSync(file, 'utf8'), bad);
+  }
+});
+
+test('global rule replaces the directory entry atomically', async () => {
+  const { symlinkSync, lstatSync } = await import('node:fs');
+  const referent = tmp(), link = tmp();
+  writeFileSync(referent, '# existing\n');
+  symlinkSync(referent, link);
+  installRule(link);
+  assert.equal(readFileSync(referent, 'utf8'), '# existing\n');
+  assert.equal(lstatSync(link).isSymbolicLink(), false);
+});
+
+test('installer rejects Node below 18 before touching the old vendor', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { chmodSync, existsSync, mkdirSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const dir = mkdtempSync(join(tmpdir(), 'orch-install-'));
+  const bin = join(dir, 'bin'); mkdirSync(bin);
+  writeFileSync(join(bin, 'node'), '#!/bin/sh\nexit 1\n'); chmodSync(join(bin, 'node'), 0o755);
+  assert.throws(() => execFileSync('/bin/sh', [fileURLToPath(new URL('../install.sh', import.meta.url))], { env: { ...process.env, PATH: bin + ':/usr/bin:/bin', ORCH_HOME: join(dir, 'home') }, stdio: 'pipe' }), (err) => err.status === 1 && /Node 18/.test(err.stderr.toString()));
+  assert.equal(existsSync(join(dir, 'home')), false);
+});
+
+test('failed vendor copy preserves existing installation; complete copy replaces it', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { chmodSync, existsSync, mkdirSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const dir = mkdtempSync(join(tmpdir(), 'orch-vendor-')), bin = join(dir, 'bin'), home = join(dir, 'home');
+  mkdirSync(bin); mkdirSync(join(home, 'vendor/delegate-skills'), { recursive: true });
+  writeFileSync(join(home, 'vendor/delegate-skills/old'), 'keep');
+  const put = (name, body) => { writeFileSync(join(bin, name), '#!/bin/sh\nset -eu\n' + body); chmodSync(join(bin, name), 0o755); };
+  put('node', `exec '${process.execPath}' "$@"\n`);
+  put('git', 'if [ "$1" = clone ]; then\n mkdir -p "$4/skills"\n for k in codex agy claude; do mkdir -p "$4/skills/$k-delegate"; echo new > "$4/skills/$k-delegate/new"; done\n echo MIT > "$4/LICENSE"\nfi\n');
+  put('cp', 'if [ "${FAIL_COPY:-}" = 1 ] && [ "$1" = -R ]; then exit 1; fi\nexec /bin/cp "$@"\n');
+  const args = [fileURLToPath(new URL('../install.sh', import.meta.url))];
+  const env = { ...process.env, PATH: bin + ':/usr/bin:/bin', ORCH_HOME: home };
+  assert.throws(() => execFileSync('/bin/sh', args, { env: { ...env, FAIL_COPY: '1' }, stdio: 'pipe' }));
+  assert.equal(readFileSync(join(home, 'vendor/delegate-skills/old'), 'utf8'), 'keep');
+  execFileSync('/bin/sh', args, { env, stdio: 'pipe' });
+  assert.equal(existsSync(join(home, 'vendor/delegate-skills/old')), false);
+  for (const kind of ['codex', 'agy', 'claude']) assert.equal(readFileSync(join(home, `vendor/delegate-skills/skills/${kind}-delegate/new`), 'utf8').trim(), 'new');
+});
+
+test('daily-report installer writes absolute paths and includes node directory in PATH', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { chmodSync, mkdirSync, realpathSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const dir = mkdtempSync(join(tmpdir(), 'orch-plist-')), bin = join(dir, 'bin'); mkdirSync(bin);
+  for (const name of ['launchctl', 'plutil']) { writeFileSync(join(bin, name), '#!/bin/sh\nexit 0\n'); chmodSync(join(bin, name), 0o755); }
+  writeFileSync(join(bin, 'node'), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`); chmodSync(join(bin, 'node'), 0o755);
+  execFileSync('/bin/sh', [fileURLToPath(new URL('../scripts/install-daily-report.sh', import.meta.url)), 'relative-reports'], { cwd: dir, env: { ...process.env, HOME: dir, ORCH_HOME: 'relative-home', PATH: bin + ':/usr/bin:/bin' }, stdio: 'pipe' });
+  const plist = readFileSync(join(dir, 'Library/LaunchAgents/com.orchestrate.daily-report.plist'), 'utf8');
+  assert.ok(plist.includes(`<string>${realpathSync(dir)}/relative-home</string>`));
+  assert.ok(plist.includes(`<string>${realpathSync(dir)}/relative-reports</string>`));
+  assert.ok(plist.includes(`<string>${bin}:/usr/bin:/bin:/usr/sbin:/sbin</string>`));
 });

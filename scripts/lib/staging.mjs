@@ -1,18 +1,9 @@
-import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { copyFileSync, createReadStream, lstatSync, mkdirSync, readlinkSync, rmSync, symlinkSync } from 'node:fs';
-import { cp, readdir } from 'node:fs/promises';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
+import { copyFileSync, createReadStream, lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export const IGNORE = ['.orch', '.git', 'node_modules', '.DS_Store'];
-
-export function isGitRepo(dir) {
-  try {
-    return execFileSync('git', ['-C', dir, 'rev-parse', '--is-inside-work-tree'], { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() === 'true';
-  } catch {
-    return false;
-  }
-}
 
 function hashFile(file) {
   return new Promise((res, rej) => {
@@ -22,24 +13,68 @@ function hashFile(file) {
 }
 
 const toRel = (root, abs) => relative(root, abs).split(sep).join('/');
-const inside = (root, p) => p === root || p.startsWith(root + sep);
+const inside = (root, p) => p === root || p.startsWith(root.endsWith(sep) ? root : root + sep);
+
+// Resolve every component, including symlinked parents. Never let a target traverse above
+// root, even temporarily: a link copied to a deeper workspace must keep the same meaning.
+export function validateLink(root, file) {
+  root = realpathSync(root);
+  if (!inside(root, file)) throw new Error('link starts outside root');
+  const pending = relative(root, file).split(sep);
+  const parts = [];
+  let hops = 0;
+  while (pending.length) {
+    const part = pending.shift();
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (!parts.length) throw new Error('link leaves root');
+      parts.pop();
+      continue;
+    }
+    const current = join(root, ...parts, part);
+    const st = lstatSync(current);
+    if (!st.isSymbolicLink()) {
+      if (pending.length && !st.isDirectory()) throw new Error('link parent is not a directory');
+      parts.push(part);
+      continue;
+    }
+    if (++hops > 40) throw new Error('too many link hops');
+    const target = readlinkSync(current);
+    if (isAbsolute(target)) throw new Error('absolute link hop');
+    if (!inside(root, resolve(dirname(current), target))) throw new Error('link target outside root');
+    const lexical = [...parts];
+    for (const segment of target.split(sep)) {
+      if (segment === '..') {
+        if (!lexical.length) throw new Error('link temporarily leaves root');
+        lexical.pop();
+      } else if (segment && segment !== '.') lexical.push(segment);
+    }
+    pending.unshift(...target.split(sep));
+  }
+  return join(root, ...parts);
+}
 
 // Manifest of a folder: { files: { rel: {type:'file', size, sha1} | {type:'link', target} }, totalBytes, externalLinks: [rel] }.
 // Symlinks that resolve outside the folder are listed in externalLinks and left out of files.
-export async function snapshot(root) {
+export async function snapshot(root, { ignore = IGNORE, validateLinks = true, linkRoot = root } = {}) {
+  root = realpathSync(root);
+  linkRoot = realpathSync(linkRoot);
   const files = {};
   const externalLinks = [];
+  const directories = [];
   let totalBytes = 0;
   async function walk(dir) {
     for (const ent of await readdir(dir, { withFileTypes: true })) {
-      if (IGNORE.includes(ent.name)) continue;
+      if (ignore.includes(ent.name)) continue;
       const abs = join(dir, ent.name);
       const rel = toRel(root, abs);
       if (ent.isSymbolicLink()) {
         const target = readlinkSync(abs);
-        if (inside(root, resolve(dir, target))) files[rel] = { type: 'link', target };
+        let safe = false;
+        try { if (validateLinks) validateLink(linkRoot, abs); safe = true; } catch { /* unsafe, dangling or cyclic link */ }
+        if (safe) files[rel] = { type: 'link', target };
         else externalLinks.push(rel);
-      } else if (ent.isDirectory()) await walk(abs);
+      } else if (ent.isDirectory()) { directories.push(rel); await walk(abs); }
       else if (ent.isFile()) {
         const size = lstatSync(abs).size;
         totalBytes += size;
@@ -48,28 +83,45 @@ export async function snapshot(root) {
     }
   }
   await walk(root);
-  return { files, totalBytes, externalLinks: externalLinks.sort() };
+  return { files, directories, totalBytes, externalLinks: externalLinks.sort() };
 }
 
 const same = (a, b) => !!a && !!b && a.type === b.type && (a.type === 'link' ? a.target === b.target : a.sha1 === b.sha1);
 
 // Copy srcDir into stagingDir (which lives under srcDir/.orch, so copy entry by entry), skipping
 // IGNORE and symlinks that point outside the folder. Returns the manifest of srcDir at copy time.
-export async function createStaging(srcDir, stagingDir, { maxBytes = Infinity } = {}) {
+export async function createStaging(srcDir, stagingDir, { maxBytes = Infinity, task = null } = {}) {
+  if (task !== null && !validTask(task)) throw new Error(`非法 --task：${task}`);
+  srcDir = realpathSync(srcDir);
   const manifest = await snapshot(srcDir);
   if (manifest.totalBytes > maxBytes) {
     const mb = Math.round(manifest.totalBytes / 1048576);
     throw Object.assign(new Error(`文件夹有 ${mb} MB，超过副本上限 ${Math.round(maxBytes / 1048576)} MB；请把 --cd 指向更小的子文件夹，或先 git init 让执行者原地修改`), { code: 'STAGING_TOO_LARGE' });
   }
-  const skip = new Set(manifest.externalLinks.map((rel) => join(srcDir, ...rel.split('/'))));
+  // Copy only manifest entries; directory symlinks remain links and are never traversed.
+  const copyEntries = (root, dest, { files, directories }) => {
+    for (const rel of directories) mkdirSync(join(dest, rel), { recursive: true });
+    for (const [rel, entry] of Object.entries(files)) {
+      const target = join(dest, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      if (entry.type === 'link') symlinkSync(entry.target, target);
+      else copyFileSync(join(root, rel), target);
+    }
+  };
+  let materials = null;
+  let taskDir;
+  if (task) {
+    taskDir = taskOutputDir(srcDir, task, false);
+    if (lstatSync(taskDir, { throwIfNoEntry: false })) {
+      materials = await snapshot(taskDir, { ignore: [...IGNORE, 'runs', 'lock'], linkRoot: srcDir });
+      if (manifest.totalBytes + materials.totalBytes > maxBytes) throw Object.assign(new Error('任务材料超过副本上限'), { code: 'STAGING_TOO_LARGE' });
+    }
+  }
   mkdirSync(stagingDir, { recursive: true });
-  for (const ent of await readdir(srcDir, { withFileTypes: true })) {
-    if (IGNORE.includes(ent.name) || skip.has(join(srcDir, ent.name))) continue;
-    await cp(join(srcDir, ent.name), join(stagingDir, ent.name), {
-      recursive: true,
-      verbatimSymlinks: true,
-      filter: (src) => !IGNORE.includes(basename(src)) && !skip.has(src),
-    });
+  copyEntries(srcDir, stagingDir, manifest);
+  if (materials) {
+    copyEntries(taskDir, join(stagingDir, '.orch', task), materials);
+    manifest.externalLinks.push(...materials.externalLinks.map((rel) => `.orch/${task}/${rel}`));
   }
   return manifest;
 }
@@ -77,7 +129,7 @@ export async function createStaging(srcDir, stagingDir, { maxBytes = Infinity } 
 // What the executor changed in its copy, relative to the manifest taken when the copy was made
 // (not to the live folder, so the user's own edits during the run are never picked up).
 export async function diffAgainst(manifest, workDir) {
-  const now = (await snapshot(workDir)).files;
+  const now = (await snapshot(workDir, { validateLinks: false })).files;
   const added = [], modified = [], deleted = [];
   for (const [rel, e] of Object.entries(now)) {
     if (!manifest.files[rel]) added.push(rel);
@@ -88,7 +140,7 @@ export async function diffAgainst(manifest, workDir) {
 }
 
 async function entryAt(root, rel) {
-  const abs = join(root, ...rel.split('/'));
+  const abs = checkedPath(realpathSync(root), rel);
   let st;
   try { st = lstatSync(abs); } catch { return null; }
   if (st.isSymbolicLink()) return { type: 'link', target: readlinkSync(abs) };
@@ -108,18 +160,61 @@ export async function landConflicts(manifest, targetDir, files) {
   return conflicts;
 }
 
-export async function landFiles(workDir, targetDir, files) {
-  const src = files.map((rel) => [rel, join(workDir, ...rel.split('/'))]);
-  for (const [rel, abs] of src) if (!lstatSync(abs, { throwIfNoEntry: false })) throw new Error(`missing in staging: ${rel}`);
-  const copied = [];
-  for (const [rel, abs] of src) {
-    const dest = join(targetDir, ...rel.split('/'));
-    mkdirSync(dirname(dest), { recursive: true });
-    if (lstatSync(abs).isSymbolicLink()) {
-      rmSync(dest, { force: true });
-      symlinkSync(readlinkSync(abs), dest);
-    } else copyFileSync(abs, dest);
-    copied.push(rel);
+// Validate names and existing parents before creating anything or reading through them.
+function checkedPath(root, rel) {
+  if (typeof rel !== 'string' || isAbsolute(rel) || rel.split('/').some((p) => !p || p === '.' || p === '..' || p === '.orch' || p === '.git')) throw new Error(`unsafe path: ${rel}`);
+  const abs = resolve(root, rel);
+  if (!inside(root, abs)) throw new Error(`unsafe path: ${rel}`);
+  let parent = dirname(abs);
+  while (inside(root, parent)) {
+    const st = lstatSync(parent, { throwIfNoEntry: false });
+    if (st && (!st.isDirectory() || st.isSymbolicLink())) throw new Error(`parent is a link or not a directory: ${rel}`);
+    if (parent === root) break;
+    parent = dirname(parent);
   }
-  return copied;
+  return abs;
+}
+
+export const validTask = (task) => typeof task === 'string' && /^[a-zA-Z0-9\p{Script=Han}._-]{1,64}$/u.test(task) && task !== '.' && task !== '..' && !/^(?:lock(?:\.|$)|runs$)/i.test(task);
+export function taskOutputDir(cd, task, create = true) {
+  if (!validTask(task)) throw new Error(`非法 --task：${task}`);
+  const root = join(realpathSync(cd), '.orch');
+  const orch = lstatSync(root, { throwIfNoEntry: false });
+  if (orch && (!orch.isDirectory() || orch.isSymbolicLink())) throw new Error('.orch 必须是实际目录');
+  const dest = resolve(root, task);
+  const st = lstatSync(dest, { throwIfNoEntry: false });
+  if (!inside(root, dest) || st?.isSymbolicLink() || (st && !st.isDirectory())) throw new Error('任务最终路径必须在 <cd>/.orch/ 内');
+  if (create) mkdirSync(dest, { recursive: true });
+  if (create && !inside(realpathSync(root), realpathSync(dest))) throw new Error('任务最终路径必须在 <cd>/.orch/ 内');
+  return dest;
+}
+
+export async function landFiles(workDir, targetDir, files) {
+  if (lstatSync(targetDir).isSymbolicLink()) throw new Error('target directory is a link');
+  workDir = realpathSync(workDir);
+  targetDir = realpathSync(targetDir);
+  const entries = files.map((rel) => {
+    const src = checkedPath(workDir, rel);
+    const dest = checkedPath(targetDir, rel);
+    const st = lstatSync(src, { throwIfNoEntry: false });
+    if (!st || (!st.isFile() && !st.isSymbolicLink())) throw new Error(`missing or unsupported in staging: ${rel}`);
+    const cur = lstatSync(dest, { throwIfNoEntry: false });
+    if (cur && !cur.isFile() && !cur.isSymbolicLink()) throw new Error(`unsupported destination: ${rel}`);
+    const link = st.isSymbolicLink() ? readlinkSync(src) : null;
+    if (link !== null) {
+      try { validateLink(workDir, src); }
+      catch (err) { throw new Error(`unsafe source link: ${rel} (${err.message})`); }
+    }
+    return { rel, src, dest, link };
+  });
+  for (const { src, dest, link } of entries) {
+    mkdirSync(dirname(dest), { recursive: true });
+    const tmp = join(dirname(dest), `.orch-land-${randomBytes(12).toString('hex')}`);
+    try {
+      if (link !== null) symlinkSync(link, tmp);
+      else copyFileSync(src, tmp);
+      renameSync(tmp, dest);
+    } finally { rmSync(tmp, { force: true }); }
+  }
+  return entries.map((e) => e.rel);
 }

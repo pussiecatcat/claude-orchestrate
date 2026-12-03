@@ -20,6 +20,10 @@ SKILL_DIR=$(cd "$(dirname "$0")/.." && pwd)
 NODE=$(command -v node) || { echo "node not found" >&2; exit 1; }
 ORCH_HOME=${ORCH_HOME:-"$HOME/.claude/orchestrator"}
 REPORT_DIR=${1:-${ORCH_REPORT_DIR:-"$ORCH_HOME/reports"}}
+ORCH_HOME=$("$NODE" -e 'process.stdout.write(require("node:path").resolve(process.argv[1]))' "$ORCH_HOME")
+REPORT_DIR=$("$NODE" -e 'process.stdout.write(require("node:path").resolve(process.argv[1]))' "$REPORT_DIR")
+NODE_DIR=$(cd "$(dirname "$NODE")" && pwd)
+NODE="$NODE_DIR/$(basename "$NODE")"
 mkdir -p "$REPORT_DIR" "$ORCH_HOME/reports" "$HOME/Library/LaunchAgents"
 
 esc() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
@@ -40,7 +44,7 @@ cat > "$PLIST" <<EOF
   <dict>
     <key>ORCH_HOME</key><string>$(esc "$ORCH_HOME")</string>
     <key>ORCH_REPORT_DIR</key><string>$(esc "$REPORT_DIR")</string>
-    <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>PATH</key><string>$(esc "$NODE_DIR"):/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
   <key>StartCalendarInterval</key>
   <dict><key>Hour</key><integer>7</integer><key>Minute</key><integer>0</integer></dict>
