@@ -281,3 +281,14 @@ test('instruction-like text coming back from a web task is flagged for Claude', 
   const clean = await dispatch(base(s, 'read-text', 'easy'), s.env);
   assert.deepEqual(clean.json.warnings, []);
 });
+
+test('run summaries carry what the daily log needs', async () => {
+  const s = setup();
+  writeFileSync(s.brief, '## 目标\n提取 Lab4 设计参数\n\n## 要求\n标出处');
+  const r = await dispatch(base(s, 'read-text', 'medium', ['--task', 'lab4']), s.env);
+  assert.equal(r.json.title, '提取 Lab4 设计参数');
+  assert.equal(r.json.task, 'lab4');
+  assert.ok(r.json.startedAt && r.json.finishedAt);
+  assert.equal(typeof r.json.durationSec, 'number');
+  assert.equal(r.json.model, 'gemini-4-neon-high');
+});

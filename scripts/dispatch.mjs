@@ -34,6 +34,12 @@ const usageError = (msg) => {
 const pad = (n) => String(n).padStart(2, '0');
 const newRunId = (d) => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}-${randomBytes(2).toString('hex')}`;
 const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
+// First meaningful line of the brief body, for the daily log ("what was this run about").
+const briefTitle = (body) => {
+  const lines = body.split('\n').map((l) => l.replace(/^#+\s*/, '').trim()).filter(Boolean);
+  const i = lines.findIndex((l) => l === '目标' || l === '审查对象' || l === '用户的原话' || l === '读者和目的');
+  return (lines[i >= 0 && lines[i + 1] ? i + 1 : 0] ?? '').slice(0, 80);
+};
 
 // All run summaries, newest first.
 function* runSummaries() {
@@ -123,11 +129,16 @@ async function main() {
   writeFileSync(join(runDir, 'brief-body.md'), briefBody);
 
   const summary = {
-    status: 'failed', runId, type, level, cd, executor: null, model: null, paid: false, tokens: null, spentTodayCny: null,
+    status: 'failed', runId, type, level, cd, task: values.task ?? null, title: briefTitle(briefBody),
+    startedAt: now.toISOString(), finishedAt: null, durationSec: null,
+    executor: null, model: null, effort: null, paid: false, tokens: null, spentTodayCny: null,
     trail: [], summary: '', fullPath: null, files: { added: [], modified: [], deleted: [] }, staging: null, manifestPath: null,
     landCommand: null, threadId: null, resultPath: null, formatWarning: false, retryAt: null, warnings: [],
   };
   const finish = () => {
+    const end = new Date();
+    summary.finishedAt = end.toISOString();
+    summary.durationSec = Math.round((end - now) / 1000);
     writeJsonAtomic(join(runDir, 'summary.json'), summary);
     print(summary);
   };
@@ -241,6 +252,7 @@ async function main() {
         summary.status = 'completed';
         summary.executor = spec.executor;
         summary.model = spec.model ?? null;
+        summary.effort = spec.effort ?? null;
         summary.threadId = a.sessionId ? `${spec.executor}:${a.sessionId}` : session?.threadId ?? null;
         const split = splitReport(a.finalMessage, routing.summary_max_chars);
         summary.summary = split.summary;
