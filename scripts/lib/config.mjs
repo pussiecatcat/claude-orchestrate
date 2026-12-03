@@ -15,10 +15,12 @@ export function loadRouting(file = process.env.ORCH_ROUTING ?? join(SKILL_DIR, '
   return JSON.parse(readFileSync(file, 'utf8'));
 }
 
-export function execSpec(routing, executor, level) {
+// model_overrides: { <type>: { <executor>: { <level>: { model?, effort? } } } } replaces the
+// executor's per-level setting for that task type only.
+export function execSpec(routing, executor, level, type) {
   const e = routing.executors[executor];
   if (!e) throw new Error(`unknown executor: ${executor}`);
-  const lv = e.levels?.[level] ?? {};
+  const lv = routing.model_overrides?.[type]?.[executor]?.[level] ?? e.levels?.[level] ?? {};
   const spec = { executor, relay: e.relay, paid: !!e.paid, vision: !!e.vision };
   if (lv.model) spec.model = lv.model;
   if (lv.effort) spec.effort = lv.effort;
@@ -34,6 +36,6 @@ export function resolveChain(routing, type, level, { exclude = [], needsVision =
   const vision = needsVision || (routing.vision_types ?? []).includes(type);
   return order
     .filter((name) => !exclude.includes(name))
-    .map((name) => execSpec(routing, name, level))
+    .map((name) => execSpec(routing, name, level, type))
     .filter((s) => !vision || s.vision);
 }

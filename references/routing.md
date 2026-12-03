@@ -32,13 +32,23 @@
 
 ## 档位
 
-Gemini 用 Gemini 4 Neon（需要账号里有这个模型；`agy models` 可以查看。没有的话改回 gemini-4-hydrogen-low / high / xhigh）。
+Gemini 三个模型共用一个额度池，按难度分级（2026-12-02 同一道 Lab4 读图题实测，三者都全对）：
+
+| 模型 | 用时 | 额度消耗 | 用在哪 |
+|---|---|---|---|
+| Hydrogen High | 91 秒 | 小 | 易 |
+| Neon High / XHigh | 181 秒（High） | 中 | 中；难的读材料 |
+| Carbon High | 531 秒 | 很大（一次约用掉 5 小时额度的 13%） | 难的出方案、审查、写作、文案 |
 
 | 难度 | Codex | Gemini | DeepSeek |
 |---|---|---|---|
-| easy | effort low | gemini-4-neon-low | deepseek-flash |
+| easy | effort low | gemini-4-hydrogen-high | deepseek-flash |
 | medium | effort medium | gemini-4-neon-high | deepseek-v4-pro |
-| hard | effort high | gemini-4-neon-xhigh | deepseek-v4-pro |
+| hard | effort high | gemini-4-carbon-high（读材料类用 gemini-4-neon-xhigh） | deepseek-v4-pro |
+
+- 读材料类（`read-visual`、`read-text`）的难活用 Neon XHigh，不用 Carbon：读材料时 Carbon 不更准，却慢 3 倍、贵得多（`routing.json` 的 `model_overrides`）。
+- 写作和代码的难活首选 Codex，Carbon 主要在出方案、审查和 Codex 额度用完时出场。
+- 账号里没有这些模型时（`agy models` 查看），改回该账号有的型号。
 
 ## 只读
 

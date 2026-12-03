@@ -170,7 +170,7 @@ async function main() {
     }
 
     const chain = session
-      ? [execSpec(routing, session.executor, level)]
+      ? [execSpec(routing, session.executor, level, type)]
       : resolveChain(routing, type, level, { exclude: values.exclude ?? [], needsVision: !!values.vision });
     const quota = readJson(quotaFile(), {});
     const timeout = values.timeout ?? routing.default_timeout;

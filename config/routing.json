@@ -40,13 +40,13 @@
       "bin_dir": "/Applications/Gemini.app/Contents/Helpers",
       "levels": {
         "easy": {
-          "model": "gemini-4-neon-low"
+          "model": "gemini-4-hydrogen-high"
         },
         "medium": {
           "model": "gemini-4-neon-high"
         },
         "hard": {
-          "model": "gemini-4-neon-xhigh"
+          "model": "gemini-4-carbon-high"
         }
       }
     },
@@ -174,5 +174,21 @@
   "staging_max_mb": 2048,
   "network_types": [
     "browse"
-  ]
+  ],
+  "model_overrides": {
+    "read-visual": {
+      "gemini": {
+        "hard": {
+          "model": "gemini-4-neon-xhigh"
+        }
+      }
+    },
+    "read-text": {
+      "gemini": {
+        "hard": {
+          "model": "gemini-4-neon-xhigh"
+        }
+      }
+    }
+  }
 }

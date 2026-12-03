@@ -39,12 +39,19 @@ test('level settings are applied', () => {
   assert.equal(cx.effort, 'high');
 });
 
-test('plan goes to gemini first; gemini tiers follow difficulty', () => {
+test('plan goes to gemini first; gemini tiers: hydrogen / neon / carbon', () => {
   assert.deepEqual(names(resolveChain(r, 'plan', 'hard')), ['gemini', 'codex', 'deepseek']);
-  assert.equal(resolveChain(r, 'plan', 'easy')[0].model, 'gemini-4-neon-low');
+  assert.equal(resolveChain(r, 'plan', 'easy')[0].model, 'gemini-4-hydrogen-high');
   assert.equal(resolveChain(r, 'plan', 'medium')[0].model, 'gemini-4-neon-high');
-  assert.equal(resolveChain(r, 'plan', 'hard')[0].model, 'gemini-4-neon-xhigh');
+  assert.equal(resolveChain(r, 'plan', 'hard')[0].model, 'gemini-4-carbon-high');
   assert.ok(r.read_only_types.includes('plan'));
+});
+
+test('hard reading uses Neon XHigh, not the slow and costly Carbon', () => {
+  assert.equal(resolveChain(r, 'read-visual', 'hard')[0].model, 'gemini-4-neon-xhigh');
+  assert.equal(resolveChain(r, 'read-text', 'hard')[0].model, 'gemini-4-neon-xhigh');
+  assert.equal(resolveChain(r, 'read-visual', 'easy')[0].model, 'gemini-4-hydrogen-high');
+  assert.equal(resolveChain(r, 'review', 'hard', { exclude: ['codex'] })[0].model, 'gemini-4-carbon-high');
 });
 
 test('copy consults gemini first and is read-only; browse never reaches deepseek', () => {
