@@ -290,5 +290,5 @@ test('run summaries carry what the daily log needs', async () => {
   assert.equal(r.json.task, 'lab4');
   assert.ok(r.json.startedAt && r.json.finishedAt);
   assert.equal(typeof r.json.durationSec, 'number');
-  assert.equal(r.json.model, 'gemini-4-neon-high');
+  assert.equal(r.json.model, 'gemini-4-neon-xhigh');
 });

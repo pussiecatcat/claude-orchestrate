@@ -36,13 +36,18 @@ test('level settings are applied', () => {
   const gm = resolveChain(r, 'write', 'easy').find((s) => s.executor === 'gemini');
   assert.equal(gm.binDir, '/Applications/Gemini.app/Contents/Helpers');
   const cx = resolveChain(r, 'code', 'hard')[0];
-  assert.equal(cx.effort, 'high');
+  assert.deepEqual([cx.model, cx.effort], ['gpt-6.1-sol', 'ultra']);
+  const cm = resolveChain(r, 'write', 'medium').find((s) => s.executor === 'codex');
+  assert.deepEqual([cm.model, cm.effort], ['gpt-6.1-sol', 'xhigh']);
+  const ce = resolveChain(r, 'write', 'easy').find((s) => s.executor === 'codex');
+  assert.deepEqual([ce.model, ce.effort], ['gpt-6.1-sol', 'high']);
+  for (const lv of ['easy', 'medium', 'hard']) assert.equal(resolveChain(r, 'write', lv).find((s) => s.executor === 'deepseek').model, 'deepseek-flash');
 });
 
-test('plan goes to gemini first; gemini tiers: hydrogen / neon / carbon', () => {
+test('plan goes to gemini first; gemini tiers: neon high / neon xhigh / carbon', () => {
   assert.deepEqual(names(resolveChain(r, 'plan', 'hard')), ['gemini', 'codex', 'deepseek']);
-  assert.equal(resolveChain(r, 'plan', 'easy')[0].model, 'gemini-4-hydrogen-high');
-  assert.equal(resolveChain(r, 'plan', 'medium')[0].model, 'gemini-4-neon-high');
+  assert.equal(resolveChain(r, 'plan', 'easy')[0].model, 'gemini-4-neon-high');
+  assert.equal(resolveChain(r, 'plan', 'medium')[0].model, 'gemini-4-neon-xhigh');
   assert.equal(resolveChain(r, 'plan', 'hard')[0].model, 'gemini-4-carbon-high');
   assert.ok(r.read_only_types.includes('plan'));
 });
@@ -50,7 +55,7 @@ test('plan goes to gemini first; gemini tiers: hydrogen / neon / carbon', () => 
 test('hard reading uses Neon XHigh, not the slow and costly Carbon', () => {
   assert.equal(resolveChain(r, 'read-visual', 'hard')[0].model, 'gemini-4-neon-xhigh');
   assert.equal(resolveChain(r, 'read-text', 'hard')[0].model, 'gemini-4-neon-xhigh');
-  assert.equal(resolveChain(r, 'read-visual', 'easy')[0].model, 'gemini-4-hydrogen-high');
+  assert.equal(resolveChain(r, 'read-visual', 'easy')[0].model, 'gemini-4-neon-high');
   assert.equal(resolveChain(r, 'review', 'hard', { exclude: ['codex'] })[0].model, 'gemini-4-carbon-high');
 });
 

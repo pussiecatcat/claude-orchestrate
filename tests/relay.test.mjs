@@ -34,7 +34,8 @@ test('codex outside git: skip repo check, session flag', () => {
   const inv = buildRelayInvocation(execSpec(r, 'codex', 'hard'), { ...common(out()), gitRepo: false, session: 'abc' }, {});
   assert.ok(inv.args.includes('--skip-git-repo-check'));
   assert.deepEqual(inv.args.slice(inv.args.indexOf('--session'), inv.args.indexOf('--session') + 2), ['--session', 'abc']);
-  assert.equal(inv.args[inv.args.indexOf('--effort') + 1], 'high');
+  assert.equal(inv.args[inv.args.indexOf('--effort') + 1], 'ultra');
+  assert.equal(inv.args[inv.args.indexOf('--model') + 1], 'gpt-6.1-sol');
 });
 
 test('writable codex runs (including resumed ones) name the workspace-write sandbox', () => {

@@ -36,15 +36,19 @@ Gemini 三个模型共用一个额度池，按难度分级（2026-12-02 同一�
 
 | 模型 | 用时 | 额度消耗 | 用在哪 |
 |---|---|---|---|
-| Hydrogen High | 91 秒 | 小 | 易 |
-| Neon High / XHigh | 181 秒（High） | 中 | 中；难的读材料 |
-| Carbon High | 531 秒 | 很大（一次约用掉 5 小时额度的 13%） | 难的出方案、审查、写作、文案 |
+| Hydrogen High | 91 秒 | 小 | 目前不用（备用） |
+| Neon High / XHigh | 181 秒（High） | 中 | 易用 High，中用 XHigh；难的读材料也用 XHigh |
+| Carbon High | 531 秒 | 很大（一次约用掉 5 小时额度的 13%） | 只用在难：出方案、审查、写作、文案 |
+
+当前档位（2026-12-03 用户定的「质量优先」方案）：
 
 | 难度 | Codex | Gemini | DeepSeek |
 |---|---|---|---|
-| easy | effort low | gemini-4-hydrogen-high | deepseek-flash |
-| medium | effort medium | gemini-4-neon-high | deepseek-v4-pro |
-| hard | effort high | gemini-4-carbon-high（读材料类用 gemini-4-neon-xhigh） | deepseek-v4-pro |
+| easy | gpt-6.1-sol · high | gemini-4-neon-high | deepseek-flash |
+| medium | gpt-6.1-sol · xhigh | gemini-4-neon-xhigh | deepseek-flash |
+| hard | gpt-6.1-sol · ultra | gemini-4-carbon-high（读材料类用 gemini-4-neon-xhigh） | deepseek-flash |
+
+Codex 可选档位：low < medium < high < xhigh < max < ultra；可选模型还有 gpt-6-astra、gpt-6.2-astra、gpt-6.2-sol 等（`~/.codex/models_cache.json`）。
 
 - 读材料类（`read-visual`、`read-text`）的难活用 Neon XHigh，不用 Carbon：读材料时 Carbon 不更准，却慢 3 倍、贵得多（`routing.json` 的 `model_overrides`）。
 - 写作和代码的难活首选 Codex，Carbon 主要在出方案、审查和 Codex 额度用完时出场。
