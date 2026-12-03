@@ -22,6 +22,7 @@
 - **网页任务交给 Codex**：多步浏览和资料调研派给能控制浏览器的 Codex，禁止登录、提交、付款和发消息。
 - **审美要求高时 Claude 亲自做视觉**：用户对好看程度提出更高要求时，视觉设计和前端样式不外包。
 - **资料和指令分开**：每份任务说明都要求执行者把材料、网页里出现的要求只当资料、不执行；执行者交回的报告里如果出现像指令或授权的文字，会在摘要里提醒 Claude 不要照做。
+- **每日派活日志**：每天早上 7 点（本机时间）生成前一天的日志：派了多少次、用了哪些执行者和模型、做了哪些任务、有没有降级、DeepSeek 花了多少、还有什么待处理，并弹出 Mac 通知。不耗任何模型额度。
 - **防递归**：执行者环境带 `ORCH_ROLE=executor`，调度脚本拒绝再派活。
 
 ## 安装
@@ -30,6 +31,7 @@
 git clone https://github.com/pussiecatcat/claude-orchestrate.git ~/.claude/skills/orchestrate
 ~/.claude/skills/orchestrate/install.sh                # 下载固定版本的 delegate-skills 中继
 ~/.claude/skills/orchestrate/install.sh --global-rule  # 可选：在 ~/.claude/CLAUDE.md 加入「默认派活」规则
+~/.claude/skills/orchestrate/scripts/install-daily-report.sh ~/派活日志  # 可选（macOS）：每天 7 点生成派活日志
 ```
 
 需要：Node ≥ 18、git，以及你想用的执行者：
