@@ -40,13 +40,13 @@
       "bin_dir": "/Applications/Gemini.app/Contents/Helpers",
       "levels": {
         "easy": {
-          "model": "gemini-4-hydrogen-low"
+          "model": "gemini-4-neon-low"
         },
         "medium": {
-          "model": "gemini-4-hydrogen-high"
+          "model": "gemini-4-neon-high"
         },
         "hard": {
-          "model": "gemini-4-hydrogen-xhigh"
+          "model": "gemini-4-neon-xhigh"
         }
       }
     },

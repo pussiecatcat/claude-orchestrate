@@ -41,9 +41,9 @@ test('level settings are applied', () => {
 
 test('plan goes to gemini first; gemini tiers follow difficulty', () => {
   assert.deepEqual(names(resolveChain(r, 'plan', 'hard')), ['gemini', 'codex', 'deepseek']);
-  assert.equal(resolveChain(r, 'plan', 'easy')[0].model, 'gemini-4-hydrogen-low');
-  assert.equal(resolveChain(r, 'plan', 'medium')[0].model, 'gemini-4-hydrogen-high');
-  assert.equal(resolveChain(r, 'plan', 'hard')[0].model, 'gemini-4-hydrogen-xhigh');
+  assert.equal(resolveChain(r, 'plan', 'easy')[0].model, 'gemini-4-neon-low');
+  assert.equal(resolveChain(r, 'plan', 'medium')[0].model, 'gemini-4-neon-high');
+  assert.equal(resolveChain(r, 'plan', 'hard')[0].model, 'gemini-4-neon-xhigh');
   assert.ok(r.read_only_types.includes('plan'));
 });
 

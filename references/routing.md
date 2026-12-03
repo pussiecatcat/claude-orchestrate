@@ -32,11 +32,13 @@
 
 ## 档位
 
+Gemini 用 Gemini 4 Neon（需要账号里有这个模型；`agy models` 可以查看。没有的话改回 gemini-4-hydrogen-low / high / xhigh）。
+
 | 难度 | Codex | Gemini | DeepSeek |
 |---|---|---|---|
-| easy | effort low | gemini-4-hydrogen-low | deepseek-flash |
-| medium | effort medium | gemini-4-hydrogen-high | deepseek-v4-pro |
-| hard | effort high | gemini-4-hydrogen-xhigh | deepseek-v4-pro |
+| easy | effort low | gemini-4-neon-low | deepseek-flash |
+| medium | effort medium | gemini-4-neon-high | deepseek-v4-pro |
+| hard | effort high | gemini-4-neon-xhigh | deepseek-v4-pro |
 
 ## 只读
 
