@@ -3,7 +3,7 @@ delete process.env.ORCH_ROUTING;
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gitDiffChanges, gitStatus } from '../scripts/lib/gitstate.mjs';
@@ -71,4 +71,16 @@ test('git prefixes preserve trailing spaces and newlines in directory names', ()
   mkdirSync(cd);
   writeFileSync(join(cd, 'new'), 'content');
   assert.deepEqual([...gitStatus(cd).keys()], ['new']);
+});
+
+test('a link that already differed from HEAD is still seen when it is pointed elsewhere', () => {
+  const { cd } = repo();
+  writeFileSync(join(cd, 'b.txt'), 'same\n');
+  writeFileSync(join(cd, 'c.txt'), 'same\n');
+  symlinkSync('b.txt', join(cd, 'pick'));
+  const before = gitStatus(cd);
+  rmSync(join(cd, 'pick'));
+  symlinkSync('c.txt', join(cd, 'pick'));
+  const diff = gitDiffChanges(before, gitStatus(cd));
+  assert.ok([...diff.added, ...diff.modified].includes('pick'));
 });

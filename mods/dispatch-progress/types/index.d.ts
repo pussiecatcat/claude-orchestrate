@@ -7,7 +7,11 @@ export type Card = {
   id: string
   startedMs: number
   nowMs: number
-  briefPath: string
+  // The brief as the call named it, resolved where the command allows; null when it cannot be read.
+  briefPath: string | null
+  // The call's --task and --cd, to pick out its run folder when the brief cannot be read.
+  task?: string | null
+  cd?: string | null
   title: string
   steps: Step[]
   runDir: string | null

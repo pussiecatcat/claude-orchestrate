@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { briefArg, duration, parseBrief, progressIn, readAgy, readClaude, readCodex, stepIcon, fallbackNote, claimRuns } from './register'
+import { dispatchCall, joinPath, runMatches, duration, parseBrief, progressIn, readAgy, readClaude, readCodex, stepIcon, fallbackNote, claimRuns } from './register'
 
 // Shaped like the cross-review brief sent to Gemini on 2026-12-03.
 const BRIEF = [
@@ -21,10 +21,35 @@ const BRIEF = [
 ].join('\n')
 
 test('a dispatch call is recognised by its --brief, and --land is not', () => {
-  expect(briefArg('cd ~ && node ~/.claude/skills/orchestrate/scripts/dispatch.mjs --type review --level hard --brief "/a b/brief-1.md" --cd "/a b"')).toBe('/a b/brief-1.md')
-  expect(briefArg("node dispatch.mjs --brief '/x/y.md' --cd /x")).toBe('/x/y.md')
-  expect(briefArg('node dispatch.mjs --land 20261203-002241-f520')).toBe(null)
-  expect(briefArg('ls -la')).toBe(null)
+  const brief = (c: string) => dispatchCall(c, '/Users/me')?.brief ?? null
+  expect(brief('cd ~ && node ~/.claude/skills/orchestrate/scripts/dispatch.mjs --type review --level hard --brief "/a b/brief-1.md" --cd "/a b"')).toBe('/a b/brief-1.md')
+  expect(brief("node dispatch.mjs --brief '/x/y.md' --cd /x")).toBe('/x/y.md')
+  expect(brief('node dispatch.mjs --brief=/x/y.md --cd /x')).toBe('/x/y.md')
+  expect(brief('node dispatch.mjs --brief /tmp/--land.md --cd /x')).toBe('/tmp/--land.md')
+  expect(dispatchCall('node dispatch.mjs --land 20261203-002241-f520', '/Users/me')).toBe(null)
+  expect(dispatchCall('ls -la', '/Users/me')).toBe(null)
+})
+
+test('variables the command sets and a cd before the call are followed', () => {
+  // The shape of a call that left a card stuck on "等待执行者" on 2026-12-03.
+  const c = dispatchCall('cd ~ && O="/Users/me/Desktop/DSP 期末 mini/.orch/instrument"; node ~/.claude/skills/orchestrate/scripts/dispatch.mjs --type code --level medium --brief "$O/brief-1.md" --cd "/Users/me/Desktop/DSP 期末 mini" --task instrument-id --timeout 1h > "$O/r1.json" 2>&1', '/Users/me')
+  expect(c?.brief).toBe('/Users/me/Desktop/DSP 期末 mini/.orch/instrument/brief-1.md')
+  expect(c?.task).toBe('instrument-id')
+  expect(c?.relative).toBe(false)
+  const r = dispatchCall('cd "/Users/me/Desktop/DSP 期末 mini" && node ~/x/dispatch.mjs --type code --level hard --brief .orch/report/brief-1.md --cd . --task report', '/Users/me')
+  expect(r?.brief).toBe('/Users/me/Desktop/DSP 期末 mini/.orch/report/brief-1.md')
+  expect(r?.cd).toBe('/Users/me/Desktop/DSP 期末 mini')
+  const bare = dispatchCall('node dispatch.mjs --brief .orch/a/brief.md --cd . --task a', '/Users/me')
+  expect(bare?.relative).toBe(true)
+  expect(dispatchCall('node dispatch.mjs --brief "$(pwd)/b.md" --task t', '/Users/me')?.brief).toBe(null)
+  expect(joinPath('/a/b', '../c/./d')).toBe('/a/c/d')
+})
+
+test('a run folder is this call\'s by its brief and --task, or by --task alone when the brief cannot be read', () => {
+  expect(runMatches({ task: null }, 'B', 'B\n', null)).toBe(true)
+  expect(runMatches({ task: 'x' }, 'B', 'B', { task: 'y' })).toBe(false)
+  expect(runMatches({ task: 'x' }, null, null, { task: 'x' })).toBe(true)
+  expect(runMatches({ task: null }, null, null, { task: null })).toBe(false)
 })
 
 test('the brief gives a title and a numbered checklist', () => {

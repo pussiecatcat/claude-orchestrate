@@ -67,6 +67,14 @@ export function validateRouting(r) {
     if (key.endsWith('_timeout')) check(typeof value === 'string' && DURATION.test(value), `${key} 时长格式错误`);
   }
   for (const key of ['default_timeout', 'agy_stall_timeout']) check(typeof r[key] === 'string' && DURATION.test(r[key]), `${key} 时长格式错误`);
+  const positive = (key, { integer = false, optional = false } = {}) => {
+    const v = r[key];
+    if (optional && v === undefined) return;
+    check(typeof v === 'number' && Number.isFinite(v) && v > 0 && (!integer || Number.isInteger(v)), `${key} 必须为正${integer ? '整' : ''}数`);
+  };
+  positive('summary_max_chars', { integer: true });
+  positive('default_retry_minutes');
+  positive('staging_max_mb', { optional: true });
   check(typeof r.deepseek_daily_budget_cny === 'number' && Number.isFinite(r.deepseek_daily_budget_cny) && r.deepseek_daily_budget_cny > 0, 'deepseek_daily_budget_cny 必须为正数');
   check(object(r.quota_patterns), 'quota_patterns 必须为对象');
   for (const [relay, p] of Object.entries(r.quota_patterns)) {
@@ -74,7 +82,10 @@ export function validateRouting(r) {
     check(object(p) && Array.isArray(p.match) && p.match.every((x) => typeof x === 'string'), `quota_patterns.${relay}.match 必须为字符串数组`);
     if (p.reset != null) {
       check(typeof p.reset === 'string', `quota_patterns.${relay}.reset 必须为正则字符串`);
-      try { new RegExp(p.reset, 'i'); } catch (err) { throw new Error(`quota_patterns.${relay}.reset 正则错误：${err.message}`); }
+      let re;
+      try { re = new RegExp(`${p.reset}|`, 'i'); } catch (err) { throw new Error(`quota_patterns.${relay}.reset 正则错误：${err.message}`); }
+      // The reset time is read from the first capture group, so the pattern must have one.
+      check(re.exec('').length > 1, `quota_patterns.${relay}.reset 必须有一个捕获组，框住恢复时间`);
     }
   }
   return r;

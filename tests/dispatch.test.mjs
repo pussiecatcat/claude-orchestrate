@@ -3,7 +3,7 @@ delete process.env.ORCH_ROUTING;
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -179,14 +179,6 @@ test('land refuses to overwrite a file the user changed after dispatch, unless -
   assert.equal(l3.json.status, 'failed'); // already landed
 });
 
-test('a real failure keeps the partial work for inspection', async () => {
-  const s = setup();
-  const r = await dispatch(base(s, 'write', 'hard'), { ...s.env, FAKE_CODEX_SCENARIO: 'other', FAKE_CODEX_WRITE: 'half.md' });
-  assert.equal(r.json.status, 'failed');
-  assert.ok(r.json.staging && existsSync(join(r.json.staging, 'half.md')));
-  assert.deepEqual(r.json.files.added, ['half.md']);
-});
-
 test('rework with --session continues in the earlier run\'s copy', async () => {
   const s = setup();
   const r1 = await dispatch(base(s, 'write', 'easy'), { ...s.env, FAKE_AGY_WRITE: 'a.md' });
@@ -220,10 +212,12 @@ test('a rework that runs out of quota half-way is marked partial and cannot be l
   assert.ok(existsSync(join(s.cd, 'half.md')));
 });
 
-test('a first run that fails with edits in its own copy is marked partial too', async () => {
+test('a first run that fails keeps its edits in its own copy, marked partial', async () => {
   const s = setup();
   const r = await dispatch(base(s, 'write', 'hard'), { ...s.env, FAKE_CODEX_SCENARIO: 'other', FAKE_CODEX_WRITE: 'half.md' });
   assert.equal(r.json.status, 'failed');
+  assert.ok(r.json.staging && existsSync(join(r.json.staging, 'half.md')));
+  assert.deepEqual(r.json.files.added, ['half.md']);
   assert.equal(r.json.partial, true);
   assert.equal(r.json.filesThisRun, undefined);
   assert.equal((await dispatch(['--land', r.json.runId], s.env)).json.status, 'refused');
@@ -501,6 +495,45 @@ test('a run stopped with only half an answer still fails', async () => {
   assert.equal(summary.status, 'failed');
   assert.match(summary.reason, /SIGTERM/);
   assert.equal(summary.fullPath, null);
+});
+
+test('an executor that reports success with an empty answer fails the run and keeps the old materials summary', async () => {
+  const s = setup();
+  await dispatch(base(s, 'read-text', 'easy', ['--task', 'mat']), s.env);
+  const summaryFile = join(s.cd, '.orch/mat/materials-summary.md');
+  const before = readFileSync(summaryFile, 'utf8');
+  const r = await dispatch(base(s, 'read-text', 'easy', ['--task', 'mat', '--exclude', 'gemini', '--exclude', 'deepseek']), { ...s.env, FAKE_CODEX_FINAL: '' });
+  assert.equal(r.json.status, 'failed');
+  assert.match(r.json.reason, /没有给出任何回答/);
+  assert.equal(readFileSync(summaryFile, 'utf8'), before);
+});
+
+test('a run is on record as running while it works, its lock lasts the whole chain, and a killed run cannot be landed', async () => {
+  const s = setup();
+  const p = spawn(process.execPath, [DISPATCH, ...base(s, 'write', 'hard')], { env: { ...s.env, FAKE_CODEX_SCENARIO: 'hang', FAKE_CODEX_WRITE: 'partial' } });
+  const exited = new Promise((r) => p.on('exit', (code) => r(code)));
+  const { readdirSync } = await import('node:fs');
+  let record = null;
+  try {
+    for (let i = 0; i < 250 && !record?.staging; i++) {
+      try {
+        const day = readdirSync(join(s.home, 'runs'))[0];
+        const id = readdirSync(join(s.home, 'runs', day))[0];
+        record = JSON.parse(readFileSync(join(s.home, 'runs', day, id, 'summary.json'), 'utf8'));
+      } catch { /* not yet written */ }
+      if (!record?.staging) await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(record?.status, 'running');
+    assert.equal(record.pid, p.pid);
+    const owner = JSON.parse(readFileSync(join(s.cd, '.orch/lock/owner.json'), 'utf8'));
+    assert.equal(owner.timeoutSec, 7200 * 3);
+    p.kill('SIGKILL');
+    await exited;
+  } finally { try { p.kill('SIGKILL'); } catch {} }
+  rmSync(join(s.cd, '.orch/lock'), { recursive: true, force: true });
+  const land = await dispatch(['--land', record.runId], s.env);
+  assert.equal(land.json.status, 'failed');
+  assert.match(land.json.reason, /还没有结束/);
 });
 
 test('--help remains available in an executor environment', async () => {

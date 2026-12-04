@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { copyFileSync, createReadStream, lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, copyFileSync, createReadStream, lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
@@ -76,9 +76,9 @@ export async function snapshot(root, { ignore = IGNORE, validateLinks = true, li
         else externalLinks.push(rel);
       } else if (ent.isDirectory()) { directories.push(rel); await walk(abs); }
       else if (ent.isFile()) {
-        const size = lstatSync(abs).size;
-        totalBytes += size;
-        files[rel] = { type: 'file', size, sha1: await hashFile(abs) };
+        const st = lstatSync(abs);
+        totalBytes += st.size;
+        files[rel] = { type: 'file', size: st.size, mode: st.mode & 0o777, sha1: await hashFile(abs) };
       }
     }
   }
@@ -86,7 +86,18 @@ export async function snapshot(root, { ignore = IGNORE, validateLinks = true, li
   return { files, directories, totalBytes, externalLinks: externalLinks.sort() };
 }
 
-const same = (a, b) => !!a && !!b && a.type === b.type && (a.type === 'link' ? a.target === b.target : a.sha1 === b.sha1);
+// A manifest from before modes were recorded has none: only compare modes both sides know.
+const sameMode = (a, b) => a.mode === undefined || b.mode === undefined || a.mode === b.mode;
+const same = (a, b) => !!a && !!b && a.type === b.type && (a.type === 'link' ? a.target === b.target : a.sha1 === b.sha1 && sameMode(a, b));
+
+// Where a folder's copies live: <cd>/.orch/runs, a real directory inside cd (never a link out of it).
+export function stagingRoot(cd) {
+  const root = join(realpathSync(cd), '.orch', 'runs');
+  mkdirSync(root, { recursive: true });
+  for (const p of [dirname(root), root]) if (lstatSync(p).isSymbolicLink()) throw new Error(`${p} 不能是链接`);
+  if (realpathSync(root) !== root) throw new Error(`${root} 必须是实际目录`);
+  return root;
+}
 
 // Copy srcDir into stagingDir (which lives under srcDir/.orch, so copy entry by entry), skipping
 // IGNORE and symlinks that point outside the folder. Returns the manifest of srcDir at copy time.
@@ -144,7 +155,7 @@ async function entryAt(root, rel) {
   let st;
   try { st = lstatSync(abs); } catch { return null; }
   if (st.isSymbolicLink()) return { type: 'link', target: readlinkSync(abs) };
-  if (st.isFile()) return { type: 'file', size: st.size, sha1: await hashFile(abs) };
+  if (st.isFile()) return { type: 'file', size: st.size, mode: st.mode & 0o777, sha1: await hashFile(abs) };
   return { type: 'other' };
 }
 
@@ -205,16 +216,30 @@ export async function landFiles(workDir, targetDir, files) {
       try { validateLink(workDir, src); }
       catch (err) { throw new Error(`unsafe source link: ${rel} (${err.message})`); }
     }
-    return { rel, src, dest, link };
+    return { rel, src, dest, link, mode: st.mode & 0o777 };
   });
-  for (const { src, dest, link } of entries) {
-    mkdirSync(dirname(dest), { recursive: true });
-    const tmp = join(dirname(dest), `.orch-land-${randomBytes(12).toString('hex')}`);
+  const tmpName = (dest) => join(dirname(dest), `.orch-land-${randomBytes(12).toString('hex')}`);
+  // A link safe in the copy can still point out of the folder from where it lands (its target there
+  // may be a link the copy never had): check each one in place, before anything is replaced.
+  for (const { rel, dest, link } of entries) {
+    if (link === null || !lstatSync(dirname(dest), { throwIfNoEntry: false })) continue;
+    const tmp = tmpName(dest);
+    try { symlinkSync(link, tmp); validateLink(targetDir, tmp); }
+    catch (err) { throw new Error(`unsafe link once landed: ${rel} (${err.message})`); }
+    finally { rmSync(tmp, { force: true }); }
+  }
+  const applied = [];
+  for (const { rel, src, dest, link, mode } of entries) {
+    const tmp = tmpName(dest);
     try {
-      if (link !== null) symlinkSync(link, tmp);
-      else copyFileSync(src, tmp);
+      mkdirSync(dirname(dest), { recursive: true });
+      if (link !== null) { symlinkSync(link, tmp); validateLink(targetDir, tmp); }
+      else { copyFileSync(src, tmp); chmodSync(tmp, mode); }
       renameSync(tmp, dest);
+      applied.push(rel);
+    } catch (err) {
+      throw Object.assign(new Error(`${rel}: ${err.message}`), { applied });
     } finally { rmSync(tmp, { force: true }); }
   }
-  return entries.map((e) => e.rel);
+  return applied;
 }

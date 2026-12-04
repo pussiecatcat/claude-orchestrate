@@ -2,7 +2,7 @@ process.env.ORCH_ROUTING_LOCAL = new URL('./.routing-local-does-not-exist', impo
 delete process.env.ORCH_ROUTING;
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BEGIN, END, installRule } from '../scripts/install-global-rule.mjs';
@@ -150,4 +150,12 @@ test('the marketplace file lists the card at the folder the repository ships it 
   const manifest = JSON.parse(readFileSync(join(root, entry.source, '.claude-plugin/plugin.json'), 'utf8'));
   assert.equal(manifest.name, 'dispatch-progress');
   assert.ok(existsSync(join(root, entry.source, 'hooks/register.tsx')));
+});
+
+test('installing the rule keeps a private CLAUDE.md private', () => {
+  const f = join(mkdtempSync(join(tmpdir(), 'orch-rule-mode-')), 'CLAUDE.md');
+  writeFileSync(f, '# mine\n');
+  chmodSync(f, 0o600);
+  installRule(f);
+  assert.equal(statSync(f).mode & 0o777, 0o600);
 });

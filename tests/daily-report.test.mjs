@@ -151,3 +151,9 @@ test('pending items consult newer lineage records from other dates', () => {
   assert.ok(!buildReport('2026-12-08', [old]).includes('还没复制回原文件夹'));
   assert.ok(!notificationText('2026-12-08', [old]).body.includes('项待处理'));
 });
+
+test('the notification does not claim an empty day when the records could not be read', () => {
+  const runs = [];
+  Object.defineProperty(runs, 'unreadable', { value: 2 });
+  assert.match(notificationText('2026-12-09', runs).body, /未能读取/);
+});

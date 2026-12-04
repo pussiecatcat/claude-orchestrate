@@ -60,6 +60,8 @@ export function runRelay(inv, { signal } = {}) {
       if (settled) return; // 'error' and 'exit' can both fire
       settled = true;
       clearTimeout(killTimer);
+      // The relay may exit on SIGTERM while tools it started ignore it: finish the group off.
+      if (signal?.aborted) kill('SIGKILL');
       signal?.removeEventListener('abort', abort);
       closeSync(fd);
       const file = join(inv.outDir, 'result.json');

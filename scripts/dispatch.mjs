@@ -8,7 +8,7 @@ import { acquireDirLock } from './lib/lock.mjs';
 import { classifyFailure } from './lib/quota.mjs';
 import { buildRelayInvocation, loadArtifacts, runRelay } from './lib/relay.mjs';
 import { FULL_MARK, SUMMARY_MARK, briefTitle, splitReport, suspiciousInstructions, wrapBrief } from './lib/report.mjs';
-import { createStaging, diffAgainst, landConflicts, landFiles, snapshot, taskOutputDir, validTask } from './lib/staging.mjs';
+import { createStaging, diffAgainst, landConflicts, landFiles, snapshot, stagingRoot, taskOutputDir, validTask } from './lib/staging.mjs';
 import { gitDiffChanges, gitStatus, hasChanges, isGitRepo } from './lib/gitstate.mjs';
 import { isAvailable, markExhausted, readJson, readQuota, writeJsonAtomic } from './lib/state.mjs';
 import { observeCurrentBalance, readDeepseekKey } from './lib/budget.mjs';
@@ -77,7 +77,7 @@ function selectChain(ctx) {
 
 function createSummary(ctx, now, runId) {
   return {
-    status: 'failed', runId, type: ctx.values.type, level: ctx.values.level, cd: ctx.cd, task: ctx.values.task ?? null, title: briefTitle(ctx.briefBody),
+    status: 'running', pid: process.pid, runId, type: ctx.values.type, level: ctx.values.level, cd: ctx.cd, task: ctx.values.task ?? null, title: briefTitle(ctx.briefBody),
     startedAt: now.toISOString(), finishedAt: null, durationSec: null,
     executor: null, model: null, effort: null, paid: false, tokens: null, spentTodayCny: null,
     trail: [], summary: '', fullPath: null, files: { added: [], modified: [], deleted: [] }, staging: null, manifestPath: null,
@@ -90,13 +90,14 @@ async function prepareWorkspace(ctx, spec) {
   if (ctx.useStaging) {
     if (ctx.reuse) {
       workCd = ctx.reuse.staging;
+      if (!realpathSync(workCd).startsWith(`${stagingRoot(ctx.cd)}/`)) throw new Error(`副本不在 ${ctx.cd}/.orch/runs 里：${workCd}`);
       manifestPath = ctx.reuse.manifestPath;
       manifest = readJson(manifestPath, null);
       if (!manifest) throw new Error(`副本清单丢失：${manifestPath}`);
       // The copy already holds earlier runs' work: remember its state so this run's own edits can be told apart.
       ctx.beforeThisRun = await snapshot(workCd);
     } else {
-      workCd = join(ctx.cd, '.orch', 'runs', ctx.summary.runId, `work-${spec.executor}`);
+      workCd = join(stagingRoot(ctx.cd), ctx.summary.runId, `work-${spec.executor}`);
       manifest = await createStaging(ctx.cd, workCd, { task: ctx.values.task, maxBytes: (ctx.routing.staging_max_mb ?? 2048) * 1048576 });
       manifestPath = join(ctx.runDir, `manifest-${spec.executor}.json`);
       writeJsonAtomic(manifestPath, manifest);
@@ -104,6 +105,8 @@ async function prepareWorkspace(ctx, spec) {
     if (manifest.externalLinks.length) ctx.summary.warnings.push(`这些绝对路径、外部或无法解析的链接没有放进副本：${manifest.externalLinks.join('、')}`);
     ctx.summary.staging = workCd;
     ctx.summary.manifestPath = manifestPath;
+    // Published before the executor touches the copy, so a land of an earlier run in this lineage sees it.
+    writeSummary(ctx.summary);
   }
   const gitBefore = ctx.gitRepo && !ctx.readOnly ? gitStatus(ctx.cd) : null;
   return { workCd, manifest, manifestPath, changes: () => ctx.useStaging ? diffAgainst(manifest, workCd) : gitBefore ? gitDiffChanges(gitBefore, gitStatus(ctx.cd)) : ctx.summary.files, gitBefore };
@@ -203,12 +206,14 @@ async function executeChain(ctx) {
     if (ctx.controller.signal.aborted) return;
     const { a, kept, resultPath, threadId, relayOutput, classification: c } = await executeOnce(ctx, spec, w);
     summary.files = await w.changes();
+    ctx.filesFresh = !ctx.controller.signal.aborted;
     summary.trail.push({ executor: spec.executor, status: a.status, kind: c.kind, reason: c.reason, resetAt: c.resetAt?.toISOString() ?? null });
     if (c.kind !== 'quota' && c.kind !== 'unavailable') {
       Object.assign(summary, { executor: spec.executor, threadId, resultPath, model: spec.model ?? null, effort: spec.effort ?? null });
       if (relayOutput) summary.relayOutput = relayOutput;
     } else clearExecutor(summary);
     if (ctx.controller.signal.aborted && !kept) return;
+    if (c.kind === 'ok' && !a.finalMessage.trim()) { summary.reason = `${spec.executor} 报告完成，但没有给出任何回答`; return; }
     if (c.kind === 'ok') { saveReport(ctx, spec, a); return; }
     if (c.kind !== 'quota' && c.kind !== 'unavailable') { summary.reason = c.reason; return; }
     if (c.kind === 'quota') await markExhausted(spec.executor, c.resetAt, new Date(), summary.warnings);
@@ -227,6 +232,7 @@ async function executeChain(ctx) {
     }
     clearExecutor(summary);
     summary.files = { added: [], modified: [], deleted: [] };
+    ctx.filesFresh = false;
   }
   const resets = summary.trail.map((t) => t.resetAt).filter(Boolean).sort();
   if (resets.length) {
@@ -256,7 +262,9 @@ async function finishRun(ctx, lock) {
   if (ctx.summary.staging && ctx.summary.manifestPath) {
     try {
       const manifest = readJson(ctx.summary.manifestPath, null);
-      if (manifest) ctx.summary.files = await diffAgainst(manifest, ctx.summary.staging);
+      // The chain already diffed the copy right after the last executor finished; only redo it if
+      // nothing did (an error before or during the run) or the run was stopped half way.
+      if (manifest && !(ctx.filesFresh && !ctx.interrupted)) ctx.summary.files = await diffAgainst(manifest, ctx.summary.staging);
       // A rework that never reached its copy (skipped for quota, say) changed nothing in it.
       if (ctx.reuse) ctx.summary.filesThisRun = ctx.beforeThisRun ? await diffAgainst(ctx.beforeThisRun, ctx.summary.staging) : { added: [], modified: [], deleted: [] };
     } catch (err) { ctx.summary.warnings.push(`收尾时无法读取副本改动：${err.message}`); }
@@ -264,13 +272,19 @@ async function finishRun(ctx, lock) {
   if (ctx.interrupted && ctx.summary.status === 'completed') {
     ctx.summary.warnings.push(`运行收尾时被 ${ctx.interrupted} 中断，但执行者的回答已经写完（摘要和完整内容都在），照常收下。`);
   } else if (ctx.interrupted) { ctx.summary.status = 'failed'; ctx.summary.reason = `运行被 ${ctx.interrupted} 中断`; }
+  if (ctx.summary.status === 'running') ctx.summary.status = 'failed';
+  delete ctx.summary.pid;
+  delete ctx.summary.deadlineAt;
   markPartial(ctx.summary);
   const end = new Date();
   ctx.summary.finishedAt = end.toISOString();
   ctx.summary.durationSec = Math.round((end - ctx.now) / 1000);
-  lock?.release(ctx.summary.warnings);
   ctx.summary.warnings = [...new Set(ctx.summary.warnings)];
+  // Saved while the folder is still locked: a land waiting on the lock then sees this run's final state.
   writeSummary(ctx.summary);
+  const warned = ctx.summary.warnings.length;
+  lock?.release(ctx.summary.warnings);
+  if (ctx.summary.warnings.length > warned) writeSummary(ctx.summary);
   print(ctx.summary);
 }
 
@@ -283,6 +297,8 @@ async function runTask(ctx) {
   ctx.summary = createSummary(ctx, ctx.now, runId);
   ctx.readOnly = !!ctx.values['read-only'] || ctx.routing.read_only_types.includes(ctx.values.type);
   ctx.timeout = ctx.values.timeout ?? ctx.routing.default_timeout;
+  // Past this the run cannot still be going: a progress card that sees no final state by then can say so.
+  ctx.summary.deadlineAt = new Date(ctx.now.getTime() + (durationSeconds(ctx.timeout) * Math.max(1, ctx.chain.length) + 600) * 1000).toISOString();
   ctx.controller = new AbortController();
   let lock;
   const interrupt = (signal) => { ctx.interrupted = signal; process.exitCode = signal === 'SIGINT' ? 130 : 143; ctx.controller.abort(); };
@@ -290,9 +306,11 @@ async function runTask(ctx) {
   process.on('SIGINT', onInt); process.on('SIGTERM', onTerm);
   try {
     if (!ctx.readOnly) {
-      lock = acquireDirLock(ctx.cd, runId, { timeoutSec: durationSeconds(ctx.timeout) });
+      // Every executor in the chain may use the whole timeout, so the lock must outlast all of them.
+      lock = acquireDirLock(ctx.cd, runId, { timeoutSec: durationSeconds(ctx.timeout) * Math.max(1, ctx.chain.length) });
       if (!lock) { ctx.summary.status = 'busy'; ctx.summary.reason = '这个文件夹正在被另一个写入任务使用'; return; }
     }
+    writeSummary(ctx.summary);
     // Recheck under the directory lock: a concurrent land may have completed since validation.
     if (ctx.reuse && stagingLineage(ctx.reuse.staging).some(({ s }) => s.landedAt)) throw new Error('副本谱系已 land，不能再续接');
     ctx.gitRepo = isGitRepo(ctx.cd);
@@ -313,6 +331,7 @@ async function land(runId, force) {
     if (!hit) throw new Error(`找不到 run ${runId}`);
     const s = hit.s;
     if (!s.staging || !s.manifestPath) throw new Error('这次运行没有使用副本，不需要 land');
+    if (s.status === 'running') throw new Error('这次运行还没有结束（或者被强行终止、没来得及收尾），不能 land');
     lock = acquireDirLock(s.cd, `land-${runId}`);
     if (!lock) return print({ status: 'busy', runId, reason: '这个文件夹正在被另一个写入任务使用' });
     const lineage = stagingLineage(s.staging);
@@ -320,8 +339,9 @@ async function land(runId, force) {
     if (landed) throw new Error(`副本谱系已在 ${landed.s.landedAt} land 过`);
     // Runs since the copy last completed that left half-done edits in it (lineage is newest first).
     const lastDone = lineage.findIndex(({ s: r }) => r.status === 'completed');
-    const dirty = lineage.slice(0, lastDone === -1 ? lineage.length : lastDone).map(({ s: r }) => r).filter((r) => r.partial);
-    const halfDone = [...new Set(dirty.flatMap((r) => fileList(r.filesThisRun ?? r.files)))];
+    // A run still marked running here holds no lock: it was killed before it could record its edits.
+    const dirty = lineage.slice(0, lastDone === -1 ? lineage.length : lastDone).map(({ s: r }) => r).filter((r) => r.partial || r.status === 'running');
+    const halfDone = [...new Set(dirty.flatMap((r) => r.status === 'running' ? [`（运行 ${r.runId} 没有正常结束，改了哪些文件不清楚）`] : fileList(r.filesThisRun ?? r.files)))];
     const newest = lineage[0]?.s;
     if (newest && newest.runId !== runId) {
       if (dirty.length) throw new Error(`这份副本之后又被续接运行 ${dirty.map((r) => r.runId).join('、')} 改过，没有完成，在副本里留下了半成品：${halfDone.join('、')}。直接 land 会把半成品一起复制回去。请先检查副本：用 --session 续做完后 land 最新一次，或者手动处理。`);
@@ -340,7 +360,10 @@ async function land(runId, force) {
     for (const { s: r } of lineage) writeSummary({ ...r, landedAt });
     rmSync(s.staging, { recursive: true, force: true });
     print({ status: 'landed', runId, files: copied, overwritten: force ? conflicts.map((c) => c.path) : [], deletedNotApplied: s.files.deleted });
-  } catch (err) { print({ status: 'failed', runId, reason: err.message }); }
+  } catch (err) {
+    const applied = err.applied ?? [];
+    print({ status: 'failed', runId, reason: applied.length ? `复制到一半失败：${err.message}。这些文件已经复制回原文件夹：${applied.join('、')}；其余没有动。` : err.message, applied });
+  }
   finally { lock?.release(); }
 }
 

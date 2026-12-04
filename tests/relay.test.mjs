@@ -155,3 +155,21 @@ test('a DeepSeek answer split over several messages is put back together', () =>
   assert.equal(loadArtifacts({ status: 'completed', finalMessage: '<<<SUMMARY>>>\nx\n<<<FULL>>>\ny', eventsPath: events }, 'claude').finalMessage, '<<<SUMMARY>>>\nx\n<<<FULL>>>\ny');
   assert.equal(loadArtifacts({ status: 'completed', finalMessage: 'tail', eventsPath: events }, 'codex').finalMessage, 'tail');
 });
+
+test('aborting kills tools of the relay that ignore SIGTERM, even after the relay itself exits', async () => {
+  const { existsSync, readFileSync } = await import('node:fs');
+  const controller = new AbortController(), o = out();
+  const inv = buildRelayInvocation(execSpec(r, 'codex', 'easy'), common(o), { ...process.env, FAKE_CODEX_SCENARIO: 'stubborn-hang' });
+  const relay = runRelay(inv, { signal: controller.signal });
+  for (let i = 0; i < 250 && !existsSync(join(o, 'tool.pid')); i++) await new Promise((res) => setTimeout(res, 10));
+  const pid = Number(readFileSync(join(o, 'tool.pid'), 'utf8'));
+  await new Promise((res) => setTimeout(res, 100));
+  controller.abort();
+  await relay;
+  let alive = true;
+  for (let i = 0; i < 50 && alive; i++) {
+    try { process.kill(pid, 0); await new Promise((res) => setTimeout(res, 20)); } catch { alive = false; }
+  }
+  if (alive) process.kill(pid, 'SIGKILL');
+  assert.equal(alive, false);
+});

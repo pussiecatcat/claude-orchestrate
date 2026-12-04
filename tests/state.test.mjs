@@ -56,3 +56,21 @@ test('bad quota entries are available with warnings, while valid entries remain'
   assert.deepEqual(readQuota(more), {});
   assert.match(more[0], /无法读取/);
 });
+
+test('a holder whose lock was taken over as stale does not remove the new holder\'s lock', async () => {
+  const { existsSync, mkdirSync, utimesSync, writeFileSync } = await import('node:fs');
+  const { withFileLock } = await import('../scripts/lib/state.mjs');
+  const lock = join(process.env.ORCH_HOME, 'steal.lock');
+  let second;
+  await withFileLock(lock, async () => {
+    // Make this lock look abandoned, as if the first holder hung, and let a second process take it.
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock, old, old);
+    second = withFileLock(lock, async () => { await new Promise((r) => setTimeout(r, 150)); return existsSync(lock); });
+    await new Promise((r) => setTimeout(r, 60));
+  });
+  assert.equal(existsSync(lock), true, 'first holder must not remove the lock it no longer owns');
+  assert.equal(await second, true);
+  assert.equal(existsSync(lock), false);
+  void mkdirSync; void writeFileSync;
+});

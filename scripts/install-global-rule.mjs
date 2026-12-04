@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Install (or refresh) the orchestrate block in ~/.claude/CLAUDE.md. Only the text between the
 // markers is ever touched. Usage: node install-global-rule.mjs [path-to-CLAUDE.md]
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -33,7 +33,13 @@ export function installRule(file) {
   else next = `${BLOCK}\n`;
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${randomBytes(8).toString('hex')}`;
-  try { writeFileSync(tmp, next); renameSync(tmp, file); } finally { rmSync(tmp, { force: true }); }
+  // Keep the file's own permissions: CLAUDE.md may be private (0600).
+  const mode = existsSync(file) ? statSync(file).mode & 0o777 : null;
+  try {
+    writeFileSync(tmp, next);
+    if (mode !== null) chmodSync(tmp, mode);
+    renameSync(tmp, file);
+  } finally { rmSync(tmp, { force: true }); }
   return file;
 }
 

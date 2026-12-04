@@ -1,14 +1,17 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync, readlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
 const git = (cd, args) => execFileSync('git', ['-C', cd, '-c', 'core.quotePath=false', ...args], { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }).toString();
 
+// A link is hashed by where it points, not by the file it reaches; a file's mode counts too.
 function contentHash(abs) {
   try {
-    if (!statSync(abs).isFile()) return null;
-    return createHash('sha1').update(readFileSync(abs)).digest('hex');
+    const st = lstatSync(abs);
+    if (st.isSymbolicLink()) return createHash('sha1').update(`link:${readlinkSync(abs)}`).digest('hex');
+    if (!st.isFile()) return null;
+    return createHash('sha1').update(`${st.mode & 0o777}:`).update(readFileSync(abs)).digest('hex');
   } catch {
     return null;
   }

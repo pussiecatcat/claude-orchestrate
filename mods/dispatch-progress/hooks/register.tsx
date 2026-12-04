@@ -11,12 +11,16 @@ const cards = atom({ plugin: 'dispatch-progress', key: 'cards' } as const, {}, {
 const NAMES: Record<string, string> = { codex: 'Codex', gemini: 'Gemini', deepseek: 'DeepSeek' }
 const STATUS: Record<string, string> = {
   completed: '完成', failed: '失败', all_exhausted: '额度全部用完', no_executor: '没有可用执行者',
-  needs_approval: '等你批准', busy: '文件夹占用', refused: '被拒绝', missing: '没找到运行记录',
+  needs_approval: '等你批准', busy: '文件夹占用', refused: '被拒绝', missing: '没认出这次派活', unknown: '结果不明',
 }
+// Ends the card can only guess at: drawn quietly, never as a failure.
+const UNSURE = new Set(['missing', 'unknown'])
 const POLL_MS = 3000
 // A few spaces' room between the latest activity and its timer; em spaces, which no surface collapses.
 const GAP = '\u2003\u2003'
 const FIND_LIMIT_MS = 3 * 60 * 1000
+// A dispatch older than this with no final record has stopped, even without a deadline of its own.
+const GIVE_UP_MS = 12 * 3600 * 1000
 const PROGRESS = /\[进度\]\s*(开始|完成)\s*(\d+)/g
 
 // "Gemini 额度用完，换成 Codex": only executors other than the one working now, and nothing once every one ran out.
@@ -39,11 +43,124 @@ export function duration(sec: number): string {
   return `${Math.floor(s / 3600)} 小时 ${pad(Math.floor((s % 3600) / 60))} 分`
 }
 
-// The --brief path of a dispatch.mjs call, or null for anything else (including --land and --help).
-export function briefArg(command: string): string | null {
-  if (!/dispatch\.mjs/.test(command) || /--land\b|--help\b/.test(command)) return null
-  const m = command.match(/--brief\s+(?:"([^"]+)"|'([^']+)'|(\S+))/)
-  return m ? (m[1] ?? m[2] ?? m[3] ?? null) : null
+// A shell command read the way the shell would, just far enough to find a dispatch.mjs call in it:
+// words with their quoting, and the operators between commands.
+type Seg = { t: string; q: 0 | 1 | 2 } // bare, single-quoted (or escaped), double-quoted
+type Tok = { op: string } | { segs: Seg[] }
+function lex(cmd: string): Tok[] {
+  const out: Tok[] = []
+  let segs: Seg[] | null = null
+  const push = (t: string, q: 0 | 1 | 2) => { (segs ??= []).push({ t, q }) }
+  const end = () => { if (segs) out.push({ segs }); segs = null }
+  for (let i = 0; i < cmd.length;) {
+    const c = cmd[i] ?? ''
+    if (c === ' ' || c === '\t') { end(); i++; continue }
+    if ('\n;&|()<>'.includes(c)) {
+      end()
+      const op = '&|>'.includes(c) && cmd[i + 1] === c ? c + c : c
+      out.push({ op }); i += op.length; continue
+    }
+    if (c === "'") { const j = cmd.indexOf("'", i + 1); const k = j === -1 ? cmd.length : j; push(cmd.slice(i + 1, k), 1); i = k + 1; continue }
+    if (c === '"') {
+      let j = i + 1, t = ''
+      while (j < cmd.length && cmd[j] !== '"') {
+        if (cmd[j] === '\\' && '"\\$`'.includes(cmd[j + 1] ?? 'x')) { t += cmd[j + 1]; j += 2 } else t += cmd[j++]
+      }
+      push(t, 2); i = j + 1; continue
+    }
+    if (c === '\\' && i + 1 < cmd.length) { push(cmd[i + 1] ?? '', 1); i += 2; continue }
+    let j = i
+    while (j < cmd.length && !' \t\n;&|()<>\'"\\'.includes(cmd[j] ?? ' ')) j++
+    push(cmd.slice(i, j), 0); i = j
+  }
+  end()
+  return out
+}
+
+// A word's value, with $NAME / ${NAME} from the command's own assignments and a leading ~; null when it
+// uses anything the command does not spell out ($(...), a variable set elsewhere).
+function expand(segs: Seg[], vars: Record<string, string>, home: string): string | null {
+  let out = '', unknown = false
+  segs.forEach((s, i) => {
+    if (s.q === 1) { out += s.t; return }
+    let t = s.t
+    if (i === 0 && s.q === 0) t = t.replace(/^~(?=\/|$)/, home)
+    if (/\$\(|`/.test(t)) unknown = true
+    out += t.replace(/\$\{(\w+)\}|\$(\w+)/g, (_m, a?: string, b?: string) => {
+      const v = vars[(a ?? b) ?? '']
+      if (v === undefined) unknown = true
+      return v ?? ''
+    })
+  })
+  return unknown ? null : out
+}
+
+// Join and tidy a path the way the file system reads it, without Node's path module.
+export function joinPath(base: string, rel: string): string {
+  const parts: string[] = []
+  for (const p of `${rel.startsWith('/') ? '' : base}/${rel}`.split('/')) {
+    if (!p || p === '.') continue
+    if (p === '..') parts.pop(); else parts.push(p)
+  }
+  return `/${parts.join('/')}`
+}
+
+export type DispatchCall = { brief: string | null; briefGiven: string; task: string | null; cd: string | null; relative: boolean }
+
+// The dispatch.mjs call in a Bash command, or null for anything else (--land, --help, no --brief).
+// Variables the command sets (O=...; ... "$O/brief.md") and a `cd` before the call are followed, so
+// the brief's path is the one dispatch.mjs itself will read; a relative path left over is marked.
+export function dispatchCall(command: string, home: string): DispatchCall | null {
+  const toks = lex(command)
+  const vars: Record<string, string> = { HOME: home }
+  let atStart = true, dir: string | null = null
+  for (let i = 0; i < toks.length; i++) {
+    const tk = toks[i]
+    if (!tk || 'op' in tk) { atStart = true; continue }
+    const raw = tk.segs.map((s) => s.t).join('')
+    const first = tk.segs[0]
+    if (atStart && first) {
+      const m = first.q === 0 ? first.t.match(/^([A-Za-z_]\w*)=/) : null
+      if (m?.[1]) {
+        const v = expand([{ ...first, t: first.t.slice(m[0].length) }, ...tk.segs.slice(1)], vars, home)
+        if (v === null) delete vars[m[1]]; else vars[m[1]] = v
+        continue
+      }
+      if (raw === 'export') continue
+      if (raw === 'cd') {
+        const next = toks[i + 1]
+        const d = next && !('op' in next) ? expand(next.segs, vars, home) : home
+        dir = d === null ? null : d.startsWith('/') ? joinPath('/', d) : dir ? joinPath(dir, d) : null
+        if (next && !('op' in next)) i++
+        atStart = false
+        continue
+      }
+    }
+    atStart = false
+    if (!/(^|\/)dispatch\.mjs$/.test(raw)) continue
+    const args: (string | null)[] = []
+    for (let j = i + 1; j < toks.length; j++) {
+      const a = toks[j]
+      if (!a || 'op' in a) break
+      args.push(expand(a.segs, vars, home))
+    }
+    const opt = (name: string): string | null | undefined => {
+      for (let k = 0; k < args.length; k++) {
+        const a = args[k]
+        if (a === `--${name}`) return k + 1 < args.length ? args[k + 1] ?? null : null
+        if (a?.startsWith(`--${name}=`)) return a.slice(name.length + 3)
+      }
+      return undefined
+    }
+    if (args.some((a) => a === '--land' || a === '--help' || a?.startsWith('--land='))) return null
+    const brief = opt('brief')
+    if (brief === undefined) return null
+    const given = brief ?? '?'
+    const relative = brief !== null && !brief.startsWith('/')
+    const at = (p: string | null | undefined) => (p == null ? null : p.startsWith('/') ? joinPath('/', p) : dir ? joinPath(dir, p) : p)
+    return { brief: at(brief), briefGiven: given, task: opt('task') ?? null, cd: at(opt('cd')), relative: relative && !dir }
+  }
+  return null
 }
 
 function stepText(raw: string): string {
@@ -180,39 +297,66 @@ export function claimRuns(all: Card[]): { claimed: Set<string>; stale: Set<strin
   return { claimed, stale }
 }
 
-// The oldest run folder, started no earlier than the card, whose brief matches and that no other card holds.
-async function findRunDir($: Engine, runsRoot: string, card: Card, brief: string, claimed: Set<string>): Promise<string | null> {
+// The oldest run folder that no other card holds, started with or after this card's call, whose brief is
+// this call's brief (and whose --task is its --task); with no brief to read, the one whose --task is.
+// dispatch.mjs starts after the call is made, so a folder from before it belongs to some other call.
+export function runMatches(card: Pick<Card, 'task'>, brief: string | null, body: string | null, record: { task?: string | null } | null): boolean {
+  const task = card.task ?? null
+  if (brief !== null) return body !== null && body.trim() === brief.trim() && (!task || !record || record.task === task)
+  return !!task && !!record && record.task === task
+}
+const RUN_SLACK_MS = 15000
+
+async function findRunDir($: Engine, runsRoot: string, card: Card, brief: string | null, claimed: Set<string>): Promise<string | null> {
+  if (brief === null && !card.task) return null
   const days = [...new Set([ymd(new Date(card.startedMs)), ymd(new Date(card.startedMs + 60000))])]
   for (const day of days) {
     const dir = `${runsRoot}/${day}`
     const entries = (await $.fs.list(dir).catch(() => [])).filter((e) => e.kind === 'dir').sort((a, b) => a.name.localeCompare(b.name))
     for (const e of entries) {
       const path = `${dir}/${e.name}`
-      if (runIdMs(e.name) < card.startedMs - 120000 || claimed.has(path)) continue
-      const body = await $.fs.read(`${path}/brief-body.md`).catch(() => null)
-      if (body !== null && body.trim() === brief.trim()) return path
+      if (runIdMs(e.name) < card.startedMs - RUN_SLACK_MS || claimed.has(path)) continue
+      const body = brief === null ? null : await $.fs.read(`${path}/brief-body.md`).then(String, () => null)
+      if (brief !== null && body === null) continue
+      const raw = await $.fs.read(`${path}/summary.json`).then(String, () => null)
+      let record: { task?: string | null } | null = null
+      try { record = raw === null ? null : JSON.parse(raw) } catch { record = null }
+      if (runMatches(card, brief, body, record)) return path
     }
   }
   return null
 }
+
+const union = (a: number[], b: number[]) => [...new Set([...a, ...b])]
 
 // One poll of one card: what changed, as a patch.
 async function pollCard($: Engine, runsRoot: string, home: string, card: Card, now: number, claimed: Set<string>): Promise<Partial<Card>> {
   const patch: Partial<Card> = { nowMs: now }
   let runDir = card.runDir
   if (!runDir) {
-    const brief = await $.fs.read(card.briefPath.replace(/^~(?=\/)|^\$HOME(?=\/)/, home)).catch(() => null)
-    runDir = brief === null ? null : await findRunDir($, runsRoot, card, String(brief), claimed)
+    const brief = card.briefPath === null ? null : await $.fs.read(card.briefPath.replace(/^~(?=\/)|^\$HOME(?=\/)/, home)).then(String, () => null)
+    runDir = await findRunDir($, runsRoot, card, brief, claimed)
     if (!runDir) {
-      if (now - card.startedMs > FIND_LIMIT_MS) patch.finished = { status: 'missing', durationSec: null, summary: '可能参数有误，派活没有开始', model: null }
+      if (now - card.startedMs > FIND_LIMIT_MS) patch.finished = { status: 'missing', durationSec: null, summary: '卡片没认出这次派活，派活本身可能还在跑', model: null }
       return patch
     }
     patch.runDir = runDir
+    // A brief the call's command did not let us read: the run folder keeps its text.
+    if (card.steps.length === 0) {
+      const body = await $.fs.read(`${runDir}/brief-body.md`).then(String, () => null)
+      if (body !== null) Object.assign(patch, parseBrief(body))
+    }
   }
   const summary = await $.fs.read(`${runDir}/summary.json`).catch(() => null)
+  let deadline = card.startedMs + GIVE_UP_MS
   if (summary !== null) {
     try {
       const s = JSON.parse(String(summary))
+      if (s.status === 'running') {
+        const d = Date.parse(String(s.deadlineAt ?? ''))
+        if (Number.isFinite(d)) deadline = d
+        throw new Error('still running')
+      }
       const finished: Finished = {
         status: String(s.status ?? 'failed'), durationSec: typeof s.durationSec === 'number' ? s.durationSec : null,
         summary: short(firstLine(String(s.summary || s.reason || '')), 140),
@@ -223,7 +367,11 @@ async function pollCard($: Engine, runsRoot: string, home: string, card: Card, n
       patch.tried = (s.trail ?? []).filter((t: { kind?: string }) => t.kind === 'quota' || t.kind === 'unavailable').map((t: { executor: string }) => t.executor)
       if (finished.status === 'completed') patch.done = card.steps.map((st) => st.n)
       return patch
-    } catch { /* summary is written atomically; a bad one is read again next time */ }
+    } catch { /* still running; or a bad summary, read again next time (it is written atomically) */ }
+  }
+  if (now > deadline) {
+    patch.finished = { status: 'unknown', durationSec: null, summary: '派活脚本没有写下结果就停了（可能被强行终止）', model: null }
+    return patch
   }
   const entries = await $.fs.list(runDir).catch(() => [])
   const execs = entries.filter((e) => e.kind === 'dir' && NAMES[e.name]).sort((a, b) => a.mtimeMs - b.mtimeMs)
@@ -238,7 +386,12 @@ async function pollCard($: Engine, runsRoot: string, home: string, card: Card, n
   const text = await readTail($, path, stat.size).catch(() => '')
   const live = current.name === 'codex' ? readCodex(text) : current.name === 'gemini' ? readAgy(text) : readClaude(text)
   const prog = progressIn(live.texts)
-  return { ...patch, calls: live.calls, activity: live.activity || '启动中', lastMs: stat.mtimeMs, started: prog.started, done: prog.done }
+  // Only the log's tail is read, so ticks that scrolled out of it are kept; a new executor starts afresh.
+  const same = card.executor === current.name
+  return {
+    ...patch, calls: same ? Math.max(card.calls, live.calls) : live.calls, activity: live.activity || '启动中', lastMs: stat.mtimeMs,
+    started: same ? union(card.started, prog.started) : prog.started, done: same ? union(card.done, prog.done) : prog.done,
+  }
 }
 
 export const register: Register = (on) => {
@@ -279,15 +432,18 @@ export const register: Register = (on) => {
   })
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    const command = e.command
-    const briefPath = briefArg(command)
-    if (briefPath) {
+    const home = (await $.env.get('HOME')) ?? ''
+    const call = dispatchCall(e.command, home)
+    if (call) {
       const now = await $.clock.now()
-      const home = (await $.env.get('HOME')) ?? ''
-      const text = String(await $.fs.read(briefPath.replace(/^~(?=\/)|^\$HOME(?=\/)/, home)).catch(() => ''))
+      // A path still relative after the command's own `cd` is read from where the session's shell runs.
+      const cwd = call.relative || (call.cd && !call.cd.startsWith('/')) ? await $.session.cwd().catch(() => null) : null
+      const resolve = (p: string | null) => (p && !p.startsWith('/') ? (cwd ? joinPath(cwd, p) : null) : p)
+      const briefPath = resolve(call.brief)
+      const text = briefPath === null ? '' : await $.fs.read(briefPath).then(String, () => '')
       const { title, steps } = parseBrief(text)
       const card: Card = {
-        id: e.tool_use_id, startedMs: now, nowMs: now, briefPath, title, steps, runDir: null, executor: null, tried: [],
+        id: e.tool_use_id, startedMs: now, nowMs: now, briefPath, task: call.task, cd: resolve(call.cd), title, steps, runDir: null, executor: null, tried: [],
         started: [], done: [], calls: 0, activity: '等待派活脚本启动', lastMs: null, finished: null,
       }
       await update($, cards, (m) => {
@@ -309,8 +465,8 @@ export const register: Register = (on) => {
     const isGemini = card.executor === 'gemini'
     const name = card.executor ? NAMES[card.executor] ?? card.executor : '等待执行者'
     const elapsed = f?.durationSec != null ? duration(f.durationSec) : duration((card.nowMs - card.startedMs) / 1000)
-    const mark = !f ? '●' : f.status === 'completed' ? '✓' : '✗'
-    const markColor = !f ? 'warning' : f.status === 'completed' ? 'success' : 'error'
+    const mark = !f ? '●' : f.status === 'completed' ? '✓' : UNSURE.has(f.status) ? '?' : '✗'
+    const markColor = !f ? 'warning' : f.status === 'completed' ? 'success' : UNSURE.has(f.status) ? 'inactive' : 'error'
     const header = `${name}${f?.model ? ` · ${f.model}` : ''}`
     const fallback = fallbackNote(card)
     const doing = card.started.filter((n) => !card.done.includes(n))
@@ -350,7 +506,8 @@ export const register: Register = (on) => {
     const name = card.executor ? NAMES[card.executor] ?? card.executor : '等待执行者'
     const elapsed = f?.durationSec != null ? duration(f.durationSec) : duration((card.nowMs - card.startedMs) / 1000)
     const fallback = fallbackNote(card)
-    const failed = !!f && f.status !== 'completed'
+    const unsure = !!f && UNSURE.has(f.status)
+    const failed = !!f && f.status !== 'completed' && !unsure
     const footer = f
       ? `${STATUS[f.status] ?? f.status}${f.summary ? ` · ${f.summary}` : ''}`
       : `${card.activity}${card.lastMs ? `${GAP}${duration((card.nowMs - card.lastMs) / 1000)}` : ''}`
@@ -359,10 +516,10 @@ export const register: Register = (on) => {
     )
     const badge = card.executor && LOGOS[card.executor]
       ? <Svg source={LOGOS[card.executor] ?? ''} alt={name} width={18} height={18} />
-      : icon(failed ? 'failed' : f ? 'done' : 'running')
+      : icon(failed ? 'failed' : unsure ? 'paused' : f ? 'done' : 'running')
     const rows: { key: string; icon: IconName; text: string }[] = card.steps.length > 0
       ? card.steps.map((st) => ({ key: `s${st.n}`, icon: stepIcon(card, st.n), text: st.text }))
-      : [{ key: 'all', icon: !f ? 'running' : failed ? 'failed' : 'done', text: card.title || '派活' }]
+      : [{ key: 'all', icon: !f ? 'running' : failed ? 'failed' : unsure ? 'paused' : 'done', text: card.title || '派活' }]
     return (
       <Box flexDirection="column" borderStyle="round" borderDimColor paddingX="md" paddingY="md" gap="sm">
         <Box flexDirection="row" justifyContent="space-between" alignItems="center">
@@ -378,6 +535,7 @@ export const register: Register = (on) => {
         ))}
         {!f && card.executor === 'gemini' && card.steps.length > 0 && <Text size="footnote" color="text-muted">Gemini 做完后一次性打勾</Text>}
         {failed && <Text size="footnote" color="text-danger" maxLines={2}>{footer}</Text>}
+        {unsure && <Text size="footnote" color="text-muted" maxLines={2}>{footer}</Text>}
       </Box>
     )
   }

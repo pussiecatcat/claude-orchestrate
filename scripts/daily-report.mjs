@@ -15,7 +15,7 @@ import { localDate, spentToday } from './lib/budget.mjs';
 const NAMES = { codex: 'Codex', gemini: 'Gemini', deepseek: 'DeepSeek' };
 const STATUS = {
   completed: '完成', failed: '失败', all_exhausted: '额度全部用完', no_executor: '没有可用执行者',
-  needs_approval: '等你批准', busy: '文件夹占用', refused: '被拒绝',
+  needs_approval: '等你批准', busy: '文件夹占用', refused: '被拒绝', running: '进行中或异常中断',
 };
 const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
 
@@ -111,7 +111,7 @@ export function buildReport(dateStr, runs) {
 
 export function notificationText(dateStr, runs) {
   const title = `派活日志 ${dateStr.slice(5)}`;
-  if (!runs.length) return { title, body: '这一天没有派活。' };
+  if (!runs.length) return { title, body: runs.unreadable || runs.directoryError ? '这一天的派活记录未能读取。' : '这一天没有派活。' };
   const counts = {};
   for (const r of runs.filter((x) => x.executor)) counts[r.executor] = (counts[r.executor] ?? 0) + 1;
   const per = Object.entries(counts).map(([e, n]) => `${NAMES[e] ?? e} ${n}`).join(' · ');

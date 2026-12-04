@@ -22,19 +22,40 @@ export function writeJsonAtomic(file, data) {
 
 const STALE_MS = 30_000;
 
-// mkdir is atomic, so the first process to create the dir holds the lock.
+const lockToken = (lockPath) => { try { return readFileSync(join(lockPath, 'token'), 'utf8'); } catch { return null; } };
+
+// Remove a stale lock only while holding <lock>.takeover, and only if it is still the lock that was
+// seen stale: two waiters that both saw the old lock can then never remove the new one.
+function clearStale(lockPath) {
+  const seen = statSync(lockPath, { throwIfNoEntry: false });
+  if (!seen || Date.now() - seen.mtimeMs <= STALE_MS) return;
+  const guard = `${lockPath}.takeover`;
+  try { mkdirSync(guard); }
+  catch (err) {
+    if (err.code !== 'EEXIST') throw err;
+    const g = statSync(guard, { throwIfNoEntry: false });
+    if (g && Date.now() - g.mtimeMs > STALE_MS) rmSync(guard, { recursive: true, force: true });
+    return;
+  }
+  try {
+    const now = statSync(lockPath, { throwIfNoEntry: false });
+    if (now && now.ino === seen.ino && now.mtimeMs === seen.mtimeMs) rmSync(lockPath, { recursive: true, force: true });
+  } finally { rmSync(guard, { recursive: true, force: true }); }
+}
+
+// mkdir is atomic, so the first process to create the dir holds the lock; release removes only its own.
 export async function withFileLock(lockPath, fn, { timeoutMs = 5000 } = {}) {
   mkdirSync(dirname(lockPath), { recursive: true });
   const deadline = Date.now() + timeoutMs;
+  const token = randomBytes(12).toString('hex');
   for (;;) {
     try {
       mkdirSync(lockPath);
+      writeFileSync(join(lockPath, 'token'), token);
       break;
     } catch (err) {
       if (err.code !== 'EEXIST') throw err;
-      try {
-        if (Date.now() - statSync(lockPath).mtimeMs > STALE_MS) rmSync(lockPath, { recursive: true, force: true });
-      } catch { /* lock vanished between calls */ }
+      clearStale(lockPath);
       if (Date.now() > deadline) throw new Error(`timed out waiting for lock ${lockPath}`);
       await sleep(20 + Math.random() * 30);
     }
@@ -42,7 +63,7 @@ export async function withFileLock(lockPath, fn, { timeoutMs = 5000 } = {}) {
   try {
     return await fn();
   } finally {
-    rmSync(lockPath, { recursive: true, force: true });
+    if (lockToken(lockPath) === token) rmSync(lockPath, { recursive: true, force: true });
   }
 }
 

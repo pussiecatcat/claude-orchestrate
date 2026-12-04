@@ -2,11 +2,12 @@ process.env.ORCH_ROUTING_LOCAL = new URL('./.routing-local-does-not-exist', impo
 delete process.env.ORCH_ROUTING;
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { realpathSync as realpathOf } from 'node:fs';
 import { isGitRepo } from '../scripts/lib/gitstate.mjs';
-import { createStaging, diffAgainst, landConflicts, landFiles } from '../scripts/lib/staging.mjs';
+import { createStaging, diffAgainst, landConflicts, landFiles, stagingRoot } from '../scripts/lib/staging.mjs';
 
 function makeFolder() {
   const root = mkdtempSync(join(tmpdir(), 'orch-stg-'));
@@ -248,4 +249,55 @@ test('link validation rejects cycles and non-directory intermediate components',
   const m = await createStaging(d, w);
   assert.ok(m.externalLinks.includes('cycle'));
   assert.ok(m.externalLinks.includes('not-a-directory'));
+});
+
+test('a mode change in the copy is detected and landed', async () => {
+  const d = makeFolder();
+  const work = join(d, '.orch', 'runs', 'r1', 'work');
+  const manifest = await createStaging(d, work);
+  chmodSync(join(work, 'report.md'), 0o755);
+  const diff = await diffAgainst(manifest, work);
+  assert.deepEqual(diff.modified, ['report.md']);
+  await landFiles(work, d, diff.modified);
+  assert.equal(statSync(join(d, 'report.md')).mode & 0o777, 0o755);
+});
+
+test('a link that is safe in the copy but leaves the folder once landed is refused before any file changes', async () => {
+  const d = makeFolder(), root = join(d, '..', '..');
+  writeFileSync(join(d, 'anchor'), 'inside\n');
+  const work = join(d, '.orch', 'runs', 'r2', 'work');
+  await createStaging(d, work);
+  writeFileSync(join(work, 'report.md'), 'changed\n');
+  symlinkSync('anchor', join(work, 'alias'));
+  rmSync(join(d, 'anchor'));
+  symlinkSync('../../outside.txt', join(d, 'anchor')); // after the copy was made
+  await assert.rejects(landFiles(work, d, ['report.md', 'alias']), /unsafe link once landed: alias/);
+  assert.equal(readFileSync(join(d, 'report.md'), 'utf8'), '# 报告\n');
+  assert.equal(existsSync(join(d, 'alias')), false);
+  assert.ok(root);
+});
+
+test('a land that fails part way says which files were already copied', async () => {
+  const d = makeFolder();
+  const work = join(d, '.orch', 'runs', 'r3', 'work');
+  await createStaging(d, work);
+  writeFileSync(join(work, 'report.md'), 'new report\n');
+  writeFileSync(join(work, 'data', 'a.csv'), '9\n');
+  chmodSync(join(d, 'data'), 0o500);
+  try {
+    await assert.rejects(landFiles(work, d, ['report.md', 'data/a.csv']), (err) => {
+      assert.deepEqual(err.applied, ['report.md']);
+      return /data\/a\.csv/.test(err.message);
+    });
+  } finally { chmodSync(join(d, 'data'), 0o755); }
+  assert.equal(readFileSync(join(d, 'report.md'), 'utf8'), 'new report\n');
+});
+
+test('the copies folder may not be a link out of the working folder', () => {
+  const d = makeFolder(), root = join(d, '..', '..');
+  mkdirSync(join(root, 'elsewhere'));
+  symlinkSync(join(root, 'elsewhere'), join(d, '.orch', 'runs'));
+  assert.throws(() => stagingRoot(d), /不能是链接|实际目录/);
+  rmSync(join(d, '.orch', 'runs'));
+  assert.equal(stagingRoot(d), join(realpathOf(d), '.orch', 'runs'));
 });

@@ -1,6 +1,7 @@
 // Test double for the delegate-skills relays: writes result.json into --out-dir according to
 // FAKE_<KIND>_SCENARIO (ok | quota | stall | other | unavailable | hang | answered-hang | half-hang). Optional FAKE_<KIND>_WRITE=<relpath>
 // makes an "ok" run create that file under --cd.
+import { spawn } from 'node:child_process';
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -37,6 +38,12 @@ export function run(kind) {
   // half-hang: only the summary part made it. Both then hang until stopped.
   if (scenario === 'answered-hang') writeFileSync(join(outDir, 'final.txt'), `<<<SUMMARY>>>\nkept ${kind}\n<<<FULL>>>\nfull ${kind}\n`);
   if (scenario === 'half-hang') writeFileSync(join(outDir, 'final.txt'), `<<<SUMMARY>>>\nhalf ${kind}\n`);
+  // stubborn-hang: a tool the relay started ignores SIGTERM and outlives the relay.
+  if (scenario === 'stubborn-hang') {
+    const tool = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: 'ignore' });
+    writeFileSync(join(outDir, 'tool.pid'), String(tool.pid));
+    process.on('SIGTERM', () => process.exit(143));
+  }
   if (scenario === 'hang' || scenario.endsWith('-hang')) { setInterval(() => {}, 1000); return; }
   const eventsPath = join(outDir, 'events.jsonl');
   const stderrPath = join(outDir, 'stderr.txt');

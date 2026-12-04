@@ -56,3 +56,8 @@ test('a stray word like "quota project" in agy logs is not a quota failure', () 
   const r = classifyFailure('agy', { ...base, errorText: 'W1202 auth.go:12] using quota project from ADC' }, P, new Date(), 60);
   assert.equal(r.kind, 'other');
 });
+
+test('a reset pattern without a capture group finds no reset time instead of throwing', async () => {
+  const { parseResetTime } = await import('../scripts/lib/quota.mjs');
+  assert.equal(parseResetTime('please try again at 3:00 PM', new Date(), 'try again at'), null);
+});

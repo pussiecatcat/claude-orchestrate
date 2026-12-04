@@ -20,7 +20,7 @@ export function parseResetTime(text, now, pattern = 'try again at (\\d{1,2}:\\d{
   if (dated) return dated;
   if (!pattern || !text) return null;
   const m = new RegExp(pattern, 'i').exec(text);
-  if (!m) return null;
+  if (!m || typeof m[1] !== 'string') return null;
   const t = /^(\d{1,2}):(\d{2})\s?([AP]M)$/i.exec(m[1].trim());
   if (!t) return null;
   let h = Number(t[1]) % 12;
