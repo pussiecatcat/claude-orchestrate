@@ -195,6 +195,38 @@ test('rework with --session continues in the earlier run\'s copy', async () => {
   assert.equal(r2.json.status, 'completed');
   assert.equal(r2.json.staging, r1.json.staging);
   assert.deepEqual(r2.json.files.added, ['a.md', 'b.md']);
+  assert.deepEqual(r2.json.filesThisRun.added, ['b.md']);
+});
+
+test('a rework that runs out of quota half-way is marked partial and cannot be landed by accident', async () => {
+  const s = setup();
+  const r1 = await dispatch(base(s, 'write', 'easy'), { ...s.env, FAKE_AGY_WRITE: 'a.md' });
+  const r2 = await dispatch(base(s, 'write', 'easy', ['--session', r1.json.threadId]), { ...s.env, FAKE_AGY_SCENARIO: 'quota', FAKE_AGY_WRITE: 'half.md' });
+  assert.equal(r2.json.status, 'failed');
+  assert.equal(r2.json.staging, r1.json.staging);
+  assert.deepEqual(r2.json.filesThisRun, { added: ['half.md'], modified: [], deleted: [] });
+  assert.equal(r2.json.partial, true);
+  assert.ok(r2.json.warnings.some((w) => w.includes('half.md') && w.includes('不要 land')));
+  // The earlier, completed run shares the copy: landing it would carry half.md along.
+  const l1 = await dispatch(['--land', r1.json.runId], s.env);
+  assert.equal(l1.json.status, 'failed');
+  assert.match(l1.json.reason, /没有完成.*half\.md/);
+  // The unfinished run itself needs --force.
+  const l2 = await dispatch(['--land', r2.json.runId], s.env);
+  assert.equal(l2.json.status, 'refused');
+  assert.ok(!existsSync(join(s.cd, 'half.md')) && !existsSync(join(s.cd, 'a.md')));
+  const l3 = await dispatch(['--land', r2.json.runId, '--force'], s.env);
+  assert.equal(l3.json.status, 'landed');
+  assert.ok(existsSync(join(s.cd, 'half.md')));
+});
+
+test('a first run that fails with edits in its own copy is marked partial too', async () => {
+  const s = setup();
+  const r = await dispatch(base(s, 'write', 'hard'), { ...s.env, FAKE_CODEX_SCENARIO: 'other', FAKE_CODEX_WRITE: 'half.md' });
+  assert.equal(r.json.status, 'failed');
+  assert.equal(r.json.partial, true);
+  assert.equal(r.json.filesThisRun, undefined);
+  assert.equal((await dispatch(['--land', r.json.runId], s.env)).json.status, 'refused');
 });
 
 test('no usable executor is reported as no_executor, not as a quota wait', async () => {
@@ -434,7 +466,7 @@ test('--help remains available in an executor environment', async () => {
   assert.match(help.out, /用法/);
 });
 
-test('a quota-stopped rework still carries the full cumulative lineage diff for land', async () => {
+test('a quota-stopped rework still carries the full cumulative lineage diff for land, behind --force', async () => {
   const s = setup();
   const a = (await dispatch(base(s, 'write', 'easy'), { ...s.env, FAKE_AGY_WRITE: 'a' })).json;
   const b = (await dispatch(base(s, 'write', 'easy', ['--session', a.threadId]), { ...s.env, FAKE_AGY_SCENARIO: 'quota', FAKE_AGY_WRITE: 'b' })).json;
@@ -444,7 +476,11 @@ test('a quota-stopped rework still carries the full cumulative lineage diff for 
   const c = (await dispatch(base(s, 'write', 'easy', ['--session', a.threadId]), s.env)).json;
   assert.equal(c.status, 'failed');
   assert.deepEqual(c.files.added, ['a', 'b']);
-  assert.equal((await dispatch(['--land', c.runId], s.env)).json.status, 'landed');
+  // b was left half-done by the quota stop and c did not finish it: land needs --force.
+  const refused = (await dispatch(['--land', c.runId], s.env)).json;
+  assert.equal(refused.status, 'refused');
+  assert.deepEqual(refused.halfDone, ['b']);
+  assert.equal((await dispatch(['--land', c.runId, '--force'], s.env)).json.status, 'landed');
   assert.ok(existsSync(join(s.cd, 'a')) && existsSync(join(s.cd, 'b')));
 });
 

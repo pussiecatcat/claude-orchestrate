@@ -3,6 +3,7 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, re
 import { join } from 'node:path';
 import { vendorDir } from './config.mjs';
 import { readDeepseekKey } from './budget.mjs';
+import { SUMMARY_MARK } from './report.mjs';
 
 export const relayScript = (kind) => join(vendorDir(), 'skills', `${kind}-delegate`, 'scripts', 'relay.mjs');
 
@@ -119,6 +120,28 @@ export function countModelCalls(logPath) {
   finally { if (fd !== undefined) closeSync(fd); }
 }
 
+// claude -p may end a long answer over several assistant messages, and the relay keeps only the
+// last one as finalMessage. Rebuild the answer from the message that opens the report onwards.
+export function claudeAnswerFromEvents(eventsText) {
+  const texts = [];
+  for (const line of eventsText.split('\n')) {
+    if (!line.includes('"assistant"')) continue;
+    let ev;
+    try { ev = JSON.parse(line); } catch { continue; }
+    if (ev.type !== 'assistant') continue;
+    for (const block of ev.message?.content ?? []) if (block.type === 'text' && block.text?.trim()) texts.push(block.text);
+  }
+  let start = -1;
+  for (let i = texts.length - 1; i >= 0 && start === -1; i--) if (texts[i].includes(SUMMARY_MARK)) start = i;
+  return start === -1 ? null : texts.slice(start).join('');
+}
+
+function finalMessageOf(result, relayKind) {
+  const message = result.finalMessage ?? '';
+  if (relayKind !== 'claude' || message.includes(SUMMARY_MARK) || !result.eventsPath) return message;
+  try { return claudeAnswerFromEvents(readFileSync(result.eventsPath, 'utf8')) ?? message; } catch { return message; }
+}
+
 export function loadArtifacts(result, relayKind, relayOutput = '') {
   if (!result) return { status: 'failed', eventsText: '', stderrText: '', errorText: `relay produced no result.json\n${relayOutput}`, finalMessage: '', sessionId: null, modelCalls: null };
   return {
@@ -127,7 +150,7 @@ export function loadArtifacts(result, relayKind, relayOutput = '') {
     eventsText: readTail(result.eventsPath),
     stderrText: readTail(result.stderrPath),
     errorText: [result.error ?? '', relayKind === 'agy' ? agyErrorLines(result.logPath) : ''].join('\n'),
-    finalMessage: result.finalMessage ?? '',
+    finalMessage: finalMessageOf(result, relayKind),
     sessionId: result[SESSION_FIELD[relayKind]] ?? null,
   };
 }

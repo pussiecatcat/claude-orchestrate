@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { HEADER, splitReport, suspiciousInstructions, wrapBrief } from '../scripts/lib/report.mjs';
+import { HEADER, PROGRESS_NOTE, splitReport, suspiciousInstructions, wrapBrief } from '../scripts/lib/report.mjs';
 
 test('wrapBrief adds the executor header and the read footer', () => {
   const b = wrapBrief('X 任务正文', { type: 'read-visual' });
@@ -69,4 +69,10 @@ test('oversized summary is truncated and warned', () => {
 
 test('empty answer gives empty parts with a warning', () => {
   assert.deepEqual(splitReport('', 1200), { summary: '', full: '', formatWarning: true });
+});
+
+test('every brief asks the executor for [进度] lines', () => {
+  for (const type of ['write', 'review', 'read-visual']) assert.ok(wrapBrief('Q', { type }).includes(PROGRESS_NOTE));
+  assert.match(PROGRESS_NOTE, /\[进度\] 开始 <编号>/);
+  assert.match(PROGRESS_NOTE, /\[进度\] 完成 <编号>/);
 });

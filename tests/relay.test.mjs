@@ -2,7 +2,7 @@ process.env.ORCH_ROUTING_LOCAL = new URL('./.routing-local-does-not-exist', impo
 delete process.env.ORCH_ROUTING;
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -136,4 +136,22 @@ test('aborting a relay clears the pending SIGKILL timer when the child exits', a
     for (const timer of killTimers) originalClear(timer);
     globalThis.setTimeout = originalSet; globalThis.clearTimeout = originalClear;
   }
+});
+
+test('a DeepSeek answer split over several messages is put back together', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orch-claude-'));
+  const events = join(dir, 'events.jsonl');
+  const msg = (...text) => JSON.stringify({ type: 'assistant', message: { content: text.map((t) => ({ type: 'text', text: t })) } });
+  writeFileSync(events, [
+    msg('[进度] 开始 1\n先读材料。'),
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read' }] } }),
+    msg('<<<SUMMARY>>>\n结论：必须改：无。\n<<<FULL>>>\n## 一、问题清单\n前半段，以及'),
+    msg('后半段。\n## 八、总体结论\n通过。'),
+    '{"type":"result"',
+  ].join('\n'));
+  const a = loadArtifacts({ status: 'completed', finalMessage: '后半段。\n## 八、总体结论\n通过。', eventsPath: events }, 'claude');
+  assert.equal(a.finalMessage, '<<<SUMMARY>>>\n结论：必须改：无。\n<<<FULL>>>\n## 一、问题清单\n前半段，以及后半段。\n## 八、总体结论\n通过。');
+  // A whole answer, or another relay, is left as the relay gave it.
+  assert.equal(loadArtifacts({ status: 'completed', finalMessage: '<<<SUMMARY>>>\nx\n<<<FULL>>>\ny', eventsPath: events }, 'claude').finalMessage, '<<<SUMMARY>>>\nx\n<<<FULL>>>\ny');
+  assert.equal(loadArtifacts({ status: 'completed', finalMessage: 'tail', eventsPath: events }, 'codex').finalMessage, 'tail');
 });

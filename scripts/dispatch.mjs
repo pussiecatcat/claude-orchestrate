@@ -8,7 +8,7 @@ import { acquireDirLock } from './lib/lock.mjs';
 import { classifyFailure } from './lib/quota.mjs';
 import { buildRelayInvocation, loadArtifacts, runRelay } from './lib/relay.mjs';
 import { briefTitle, splitReport, suspiciousInstructions, wrapBrief } from './lib/report.mjs';
-import { createStaging, diffAgainst, landConflicts, landFiles, taskOutputDir, validTask } from './lib/staging.mjs';
+import { createStaging, diffAgainst, landConflicts, landFiles, snapshot, taskOutputDir, validTask } from './lib/staging.mjs';
 import { gitDiffChanges, gitStatus, hasChanges, isGitRepo } from './lib/gitstate.mjs';
 import { isAvailable, markExhausted, readJson, readQuota, writeJsonAtomic } from './lib/state.mjs';
 import { observeCurrentBalance, readDeepseekKey } from './lib/budget.mjs';
@@ -21,7 +21,7 @@ const USAGE = `用法：
                     [--session <executor>:<id>] [--exclude <executor>]... [--approve-paid] [--timeout <时长，如 2h、90m>]
   node dispatch.mjs --land <runId> [--force]
 输出：一个 JSON 摘要（status: completed | failed | all_exhausted | no_executor | needs_approval | busy | refused；
-      --land 时为 landed | conflict | busy | failed）。`;
+      --land 时为 landed | conflict | refused（没完成的运行要加 --force）| busy | failed）。`;
 const print = (obj) => process.stdout.write(`${JSON.stringify(obj, null, 2)}\n`);
 class UsageError extends Error {}
 const usageError = (message) => { throw new UsageError(message); };
@@ -93,6 +93,8 @@ async function prepareWorkspace(ctx, spec) {
       manifestPath = ctx.reuse.manifestPath;
       manifest = readJson(manifestPath, null);
       if (!manifest) throw new Error(`副本清单丢失：${manifestPath}`);
+      // The copy already holds earlier runs' work: remember its state so this run's own edits can be told apart.
+      ctx.beforeThisRun = await snapshot(workCd);
     } else {
       workCd = join(ctx.cd, '.orch', 'runs', ctx.summary.runId, `work-${spec.executor}`);
       manifest = await createStaging(ctx.cd, workCd, { task: ctx.values.task, maxBytes: (ctx.routing.staging_max_mb ?? 2048) * 1048576 });
@@ -223,14 +225,30 @@ async function executeChain(ctx) {
   }
 }
 
+const fileList = (f) => [...f.added, ...f.modified, ...f.deleted.map((p) => `${p}（已删除）`)];
+
+// A run that did not finish but left edits in its copy must not look clean: name the half-done
+// files, and say that an earlier run sharing the copy can no longer be landed on its own.
+function markPartial(summary) {
+  if (summary.status === 'completed' || !summary.staging) return;
+  const touched = summary.filesThisRun ?? summary.files;
+  if (!touched || !hasChanges(touched)) return;
+  summary.partial = true;
+  const shared = summary.filesThisRun ? '副本里还有之前那次的成果，两者现在混在一起，之前那次也不能再单独 land。' : '';
+  summary.warnings.push(`这次没有完成，但执行者已经在副本里改了这些文件：${fileList(touched).join('、')}。它们是半成品，不要 land。${shared}可以用 --session 续做完再 land 最新一次，或者检查副本后手动处理。`);
+}
+
 async function finishRun(ctx, lock) {
   if (ctx.summary.staging && ctx.summary.manifestPath) {
     try {
       const manifest = readJson(ctx.summary.manifestPath, null);
       if (manifest) ctx.summary.files = await diffAgainst(manifest, ctx.summary.staging);
+      // A rework that never reached its copy (skipped for quota, say) changed nothing in it.
+      if (ctx.reuse) ctx.summary.filesThisRun = ctx.beforeThisRun ? await diffAgainst(ctx.beforeThisRun, ctx.summary.staging) : { added: [], modified: [], deleted: [] };
     } catch (err) { ctx.summary.warnings.push(`收尾时无法读取副本改动：${err.message}`); }
   }
   if (ctx.interrupted) { ctx.summary.status = 'failed'; ctx.summary.reason = `运行被 ${ctx.interrupted} 中断`; }
+  markPartial(ctx.summary);
   const end = new Date();
   ctx.summary.finishedAt = end.toISOString();
   ctx.summary.durationSec = Math.round((end - ctx.now) / 1000);
@@ -284,8 +302,18 @@ async function land(runId, force) {
     const lineage = stagingLineage(s.staging);
     const landed = lineage.find(({ s: r }) => r.landedAt);
     if (landed) throw new Error(`副本谱系已在 ${landed.s.landedAt} land 过`);
-    const latest = lineage[0]?.s.runId;
-    if (latest !== runId) throw new Error(`只能 land 最新一次运行，请使用最新 runId：${latest}`);
+    // Runs since the copy last completed that left half-done edits in it (lineage is newest first).
+    const lastDone = lineage.findIndex(({ s: r }) => r.status === 'completed');
+    const dirty = lineage.slice(0, lastDone === -1 ? lineage.length : lastDone).map(({ s: r }) => r).filter((r) => r.partial);
+    const halfDone = [...new Set(dirty.flatMap((r) => fileList(r.filesThisRun ?? r.files)))];
+    const newest = lineage[0]?.s;
+    if (newest && newest.runId !== runId) {
+      if (dirty.length) throw new Error(`这份副本之后又被续接运行 ${dirty.map((r) => r.runId).join('、')} 改过，没有完成，在副本里留下了半成品：${halfDone.join('、')}。直接 land 会把半成品一起复制回去。请先检查副本：用 --session 续做完后 land 最新一次，或者手动处理。`);
+      throw new Error(`只能 land 最新一次运行，请使用最新 runId：${newest.runId}`);
+    }
+    if (dirty.length && !force) {
+      return print({ status: 'refused', runId, halfDone, reason: `副本里有没做完的运行（${dirty.map((r) => r.runId).join('、')}）留下的半成品：${halfDone.join('、')}。确认要把它们一起复制回去再加 --force。` });
+    }
     const manifest = readJson(s.manifestPath, null);
     if (!manifest) throw new Error(`副本清单丢失：${s.manifestPath}`);
     const files = [...s.files.added, ...s.files.modified];
