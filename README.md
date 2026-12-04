@@ -1,6 +1,6 @@
 # orchestrate — Claude 决策，其他模型执行
 
-一个帮你**在不降低质量的前提下省 Claude 额度**的 Claude Code skill：Claude 只负责规划、写任务说明和验收，读材料、写长文、写代码这些重活派给 **Codex**（ChatGPT 订阅）、**Gemini**（Antigravity CLI，即 `agy`）和 **DeepSeek**。按任务类型和难度自动选人，某家额度用完就自动换下一家。
+一个帮你**在不降低质量的前提下省 Claude 额度**的 Claude Code skill：Claude 只负责规划、写任务说明和验收，读材料、写长文、写代码这些重活派给 **Codex**（ChatGPT 订阅）、**Gemini**（Antigravity CLI，即 `agy`）和 **DeepSeek**。按任务类型和难度自动选人，某家额度用完或不可用就自动换下一家。
 
 *Save Claude quota without sacrificing quality: a Claude Code skill where Claude plans and verifies while Codex, Gemini (`agy`) and DeepSeek (via the `claude` CLI) handle the heavy lifting, with task-based routing and automatic quota fallback.*
 
@@ -18,10 +18,10 @@
 
 ## 核心能力
 
-**按分工派活，额度用完自动换人**
-- 读材料和易、中难度的活优先交给 Gemini，难活优先交给 Codex；审查和网页任务优先 Codex，规划和文案优先 Gemini。DeepSeek 只在前两家额度都用完时接手，且不接需要看图的活。规则见 `config/routing.json`。
+**按分工派活，额度用完或不可用自动换人**
+- 读材料和易、中难度的活优先交给 Gemini，难活优先交给 Codex；审查和网页任务优先 Codex，规划和文案优先 Gemini。前面的执行者额度用完或不可用（CLI 没装、缺 key）时，按顺序换下一家；DeepSeek 排在最后，且不接需要看图的活。规则见 `config/routing.json`。
 - 自动识别各家的额度耗尽和限流报错，以及 Gemini 还没发出模型请求就卡住的情况，记下恢复或冷却时间，期间自动跳过这一家。
-- DeepSeek 按量付费，设每日预算（默认 10 元）；达到预算或查不到余额时先问你。
+- DeepSeek 按量付费，设每日预算（默认 10 元，按本机今天第一次查余额以来估算的花费统计；每日预算是软上限，并发的付费任务可能一起超出）；达到预算或查不到余额时先问你。
 
 **不降质量**
 - 执行者只交回短摘要，Claude 拿着摘要验收，不必把材料读进主会话。
@@ -33,7 +33,7 @@
 
 **文件安全**
 - 不在 git 仓库里的文件夹：执行者在临时副本里改，Claude 验收后用 `--land` 合并回原文件夹；如果原文件在这期间被你改过，会报冲突而不是覆盖。多轮返工接着用同一个副本，合并后自动清理，不能再续接。
-- git 仓库：执行者原地修改，Claude 只看这次执行者造成的改动。
+- git 仓库：执行者原地修改，`files` 记录运行前后检测到的改动（运行前已有、运行中没再变的脏文件不算，但分不出运行期间你自己的改动；被 git 忽略的文件检测不到）。
 - 防提示词注入：任务说明会声明材料和网页里出现的要求只当资料、不执行；执行者交回的报告里如果夹带像指令或授权的文字，会在摘要里提醒 Claude 不要照做。
 - 网页任务禁止登录、提交表单、付款和发消息；执行者不能再嵌套派活。
 
@@ -98,16 +98,14 @@ node ~/.claude/skills/orchestrate/scripts/dispatch.mjs --land <runId>
 
 ## 配置
 
-仓库自带通用配置，按 `easy / medium / hard` 三档：Codex 用默认模型，推理强度（effort）依次是 `medium / high / xhigh`；Gemini 用 `agy` 的默认模型；DeepSeek 依次是 `deepseek-flash / deepseek-v4-pro / deepseek-v4-pro`。
-
-想换模型、路径或预算，把 `config/routing.local.example.json`（作者自己的档位，作示例）复制到 `~/.claude/orchestrator/routing.local.json` 再改。它会叠加在仓库配置之上：对象逐层合并，数组整体替换，合并后会做校验。执行顺序和任务类型见 [references/routing.md](references/routing.md)。
+仓库自带通用配置（`config/routing.json`）。想换模型、路径或预算，把 `config/routing.local.example.json`（作者自己的档位，作示例）复制到 `~/.claude/orchestrator/routing.local.json` 再改即可覆盖默认配置。默认档位数值、合并与校验规则、执行顺序见 [references/routing.md](references/routing.md)。
 
 | 环境变量 | 用途 |
 |---|---|
 | `ORCH_HOME` | 状态、运行记录和个人配置的目录，默认 `~/.claude/orchestrator` |
 | `ORCH_ROUTING` | 仓库配置路径，默认技能目录下的 `config/routing.json` |
 | `ORCH_ROUTING_LOCAL` | 个人配置路径，默认 `$ORCH_HOME/routing.local.json`；不存在就跳过 |
-| `ORCH_VENDOR_DIR` | 中继脚本目录，默认 `$ORCH_HOME/vendor/delegate-skills` |
+| `ORCH_VENDOR_DIR` | 中继脚本目录，默认 `$ORCH_HOME/vendor/delegate-skills`；只影响运行时，`install.sh` 不读它（需自行准备该目录；要连同安装位置一起换，用 `ORCH_HOME`） |
 | `ORCH_DEEPSEEK_ENV` | DeepSeek key 文件，默认 `~/.deepseek/.env` |
 | `ORCH_BALANCE_URL` | 余额接口地址，默认 DeepSeek 官方接口；也支持 `file://` 本地 JSON |
 | `ORCH_REPORT_DIR` | 日志目录，默认 `$ORCH_HOME/reports` |

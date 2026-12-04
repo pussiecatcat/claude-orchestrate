@@ -18,9 +18,12 @@
 
 Gemini 被要求把没核实的判断标成「推测：」。用它的结果前，先核实这些条目（查原文、数据或代码），核实不了的不要当事实转述给用户。
 
-## 返工
+## 返工与续接
 
-用摘要 JSON 里的 `threadId`：`--session <threadId>`，说明里只写修改要求，不重发整份说明。
+- 用摘要 JSON 里的 `threadId`（已含 `执行者:id` 前缀）：`--session <threadId>`，说明里只写修改要求，不重发整份说明。
+- 不在 git 仓库时，返工会接着在上一次的副本里做，所以**返工前不要 land**，全部改完再 land 最新一次。
+- `--session` 绑定规范化后的工作目录，并遵守路由、vision 和 `--exclude` 限制。
+- 续接查找同会话、同目录下最新一条带副本的记录，`busy`、只读或 `review` 记录不会遮住已有副本；该会话或副本谱系中任一记录已 land，或副本目录已不存在时，以用法错误（退出码 2）拒绝续接，并提示不带 `--session` 重新派活。没有副本的 git 会话保持原地续接。
 
 ## 抽查 PDF 页面
 
@@ -30,9 +33,27 @@ Gemini 被要求把没核实的判断标成「推测：」。用它的结果前�
 swift ~/.claude/skills/orchestrate/scripts/render-pdf-page.swift <pdf> <页码> /tmp/check-p<页码>.png
 ```
 
-## 副本里的改动
+## 副本与 land 细则
 
-`staging` 不为空时，验收通过才运行 `landCommand` 复制回原文件夹；只复制新增和修改的文件，删除不会自动生效（列在 `deletedNotApplied`）。验收不通过就不要 land，直接重派或返工。
+- **副本内容与上限**：非 git 目录的写入任务在临时副本里运行，副本不包含 `.orch`、`.git`、`node_modules`、`.DS_Store`，默认上限 2048 MB（`staging_max_mb`，超出会拒绝创建副本，可缩小 `--cd` 或先 `git init`）。因为不含 `node_modules`，需要依赖的检查命令要在任务说明里写清怎么准备。传入 `--task` 时，副本会额外带入 `<工作目录>/.orch/<任务>/` 中的材料摘要和交接文件（排除 `runs/`、`lock/`，大小一并计入上限）；diff 和 land 仍忽略 `.orch`。
+- **运行状态与目录锁**：运行一开始就会写 `summary.json`，`status` 为 `running`（带 `pid` 和 `deadlineAt`）；结束时改为最终状态并去掉这两个字段。停在 `running` 的记录也可能是被强行终止、没来得及收尾的运行。写入任务的目录锁有效期覆盖整条降级链（单次超时 × 链里执行者个数 + 1 小时）；只读任务不加目录写锁。
+- **权限位与改动检测**：副本里的权限位变化（如 `chmod +x`）也算改动，land 时一并复制。
+- **谱系与半成品保护**：共享同一个副本的运行构成一条返工谱系，只有最新 `runId` 可以 land（旧 `runId` 会报错并提示最新 `runId`）。对 `status: running` 的运行执行 land 会直接失败（「还没有结束」）。副本谱系里若有未完成却留下改动（`partial: true`）的运行，或仍有 `running` 的运行（被当作半成品，原因写「没有正常结束，改了哪些文件不清楚」），未加 `--force` 时 land 返回 `refused`（列在 `halfDone`；旧 `runId` 则直接失败）。
+- **`filesThisRun`**：只在续接副本时才有，表示这一次自己改的文件（此时 `files` 是整份副本的累计改动）；首次运行失败留下半成品时没有 `filesThisRun`。读半成品列表用 `filesThisRun`，没有就用 `files`。
+- **land 返回值与中途失败**：
+  - `landed`：完成；给谱系内所有运行写入 `landedAt` 并删除副本，之后不能再续接。只复制新增和修改的文件，删除不会自动生效（列在 `deletedNotApplied`）。
+  - `conflict`：原文件夹里这些文件在派活后被改过，不会直接覆盖；确认覆盖才加 `--force`。
+  - `busy`：目录有其他写入任务在跑。
+  - `refused`：谱系里有半成品（列在 `halfDone`）；确认要一并复制回去才加 `--force`。
+  - `failed`：旧 `runId`、已 land、`status: running`、文件缺失、不安全路径/链接，或复制到一半出错。复制到一半出错时，`applied` 列出已经复制回去的文件，`reason` 也会写明，其余文件未动。
+- **链接校验与替换方式**：land 先预检全部条目，再用同目录临时文件和 rename 替换目录项；任何父目录是链接都会拒绝。链接链条中的每一跳和链接父目录都必须使用相对目标，且词法路径始终留在根目录内（先越界再折返也不允许）。原目录中不合格或无法解析的链接不放进副本并列在 `warnings`；执行者新建的不合格链接会让 land 返回 `failed`。land 前还会按落地后的位置再检查链接，落地后指向文件夹外的也会拒绝。
+
+## 调用与摘要边界
+
+- 可用 `--read-only` 对 `code`、`browse` 等写入类任务临时强制只读。
+- 命令没输出 JSON、退出码 2 是用法错误（缺参数、路径无效、配置校验失败、非法续接等），看 stderr。
+- `formatWarning: true` 表示执行者没按两段格式回答，或摘要超过 `summary_max_chars`（默认 1200 字符）被截断，全文在 `fullPath`。
+- 执行者报告完成但回答为空时，记为 `failed`（「没有给出任何回答」），不会覆盖已有的 `materials-summary.md`。
 
 ## 升级 vendor 后的冒烟测试
 
