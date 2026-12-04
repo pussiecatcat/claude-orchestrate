@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -7,7 +7,7 @@ import { DURATION, LEVELS, TYPES, durationSeconds, loadRouting, resolveChain } f
 import { acquireDirLock } from './lib/lock.mjs';
 import { classifyFailure } from './lib/quota.mjs';
 import { buildRelayInvocation, loadArtifacts, runRelay } from './lib/relay.mjs';
-import { briefTitle, splitReport, suspiciousInstructions, wrapBrief } from './lib/report.mjs';
+import { FULL_MARK, SUMMARY_MARK, briefTitle, splitReport, suspiciousInstructions, wrapBrief } from './lib/report.mjs';
 import { createStaging, diffAgainst, landConflicts, landFiles, snapshot, taskOutputDir, validTask } from './lib/staging.mjs';
 import { gitDiffChanges, gitStatus, hasChanges, isGitRepo } from './lib/gitstate.mjs';
 import { isAvailable, markExhausted, readJson, readQuota, writeJsonAtomic } from './lib/state.mjs';
@@ -128,6 +128,18 @@ async function checkBudget(ctx, spec) {
   return true;
 }
 
+// The relays write final.txt only once the executor's last message is in. A run stopped after
+// that, before the relay wrote result.json, still holds a whole answer: keep it if both parts are there.
+function finishedAnswer(outDir) {
+  const file = join(outDir, 'final.txt');
+  if (!existsSync(file)) return null;
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch { return null; }
+  const s = text.indexOf(SUMMARY_MARK), f = text.indexOf(FULL_MARK, s + 1);
+  if (s === -1 || f === -1 || !text.slice(f + FULL_MARK.length).trim()) return null;
+  return text;
+}
+
 async function executeOnce(ctx, spec, workspace) {
   const outDir = join(ctx.runDir, spec.executor);
   mkdirSync(outDir, { recursive: true });
@@ -138,7 +150,9 @@ async function executeOnce(ctx, spec, workspace) {
     timeout: ctx.timeout, stallTimeout: ctx.routing.agy_stall_timeout, network: (ctx.routing.network_types ?? []).includes(ctx.values.type),
   });
   const { result, relayOutput } = await runRelay(inv, { signal: ctx.controller.signal });
-  const a = loadArtifacts(result, spec.relay, relayOutput);
+  let a = loadArtifacts(result, spec.relay, relayOutput);
+  const kept = !result && ctx.controller.signal.aborted ? finishedAnswer(outDir) : null;
+  if (kept) a = { ...a, status: 'completed', errorText: '', finalMessage: kept };
   if (spec.paid) {
     ctx.summary.paid = true;
     const u = result?.usage;
@@ -148,9 +162,9 @@ async function executeOnce(ctx, spec, workspace) {
       catch (err) { ctx.summary.warnings.push(`执行后预算观测失败：${err.message}`); }
     }
   }
-  const resultPath = join(outDir, result ? 'result.json' : 'relay-output.txt');
+  const resultPath = join(outDir, result ? 'result.json' : kept ? 'final.txt' : 'relay-output.txt');
   const threadId = a.sessionId ? `${spec.executor}:${a.sessionId}` : ctx.session?.threadId ?? null;
-  return { a, resultPath, threadId, relayOutput, classification: classifyFailure(spec.relay, a, ctx.routing.quota_patterns, new Date(), ctx.routing.default_retry_minutes) };
+  return { a, kept: !!kept, resultPath, threadId, relayOutput: kept ? '' : relayOutput, classification: classifyFailure(spec.relay, a, ctx.routing.quota_patterns, new Date(), ctx.routing.default_retry_minutes) };
 }
 
 function clearExecutor(summary) {
@@ -187,14 +201,14 @@ async function executeChain(ctx) {
     if (ctx.controller.signal.aborted) return;
     const w = await prepareWorkspace(ctx, spec);
     if (ctx.controller.signal.aborted) return;
-    const { a, resultPath, threadId, relayOutput, classification: c } = await executeOnce(ctx, spec, w);
+    const { a, kept, resultPath, threadId, relayOutput, classification: c } = await executeOnce(ctx, spec, w);
     summary.files = await w.changes();
     summary.trail.push({ executor: spec.executor, status: a.status, kind: c.kind, reason: c.reason, resetAt: c.resetAt?.toISOString() ?? null });
     if (c.kind !== 'quota' && c.kind !== 'unavailable') {
       Object.assign(summary, { executor: spec.executor, threadId, resultPath, model: spec.model ?? null, effort: spec.effort ?? null });
       if (relayOutput) summary.relayOutput = relayOutput;
     } else clearExecutor(summary);
-    if (ctx.controller.signal.aborted) return;
+    if (ctx.controller.signal.aborted && !kept) return;
     if (c.kind === 'ok') { saveReport(ctx, spec, a); return; }
     if (c.kind !== 'quota' && c.kind !== 'unavailable') { summary.reason = c.reason; return; }
     if (c.kind === 'quota') await markExhausted(spec.executor, c.resetAt, new Date(), summary.warnings);
@@ -247,7 +261,9 @@ async function finishRun(ctx, lock) {
       if (ctx.reuse) ctx.summary.filesThisRun = ctx.beforeThisRun ? await diffAgainst(ctx.beforeThisRun, ctx.summary.staging) : { added: [], modified: [], deleted: [] };
     } catch (err) { ctx.summary.warnings.push(`收尾时无法读取副本改动：${err.message}`); }
   }
-  if (ctx.interrupted) { ctx.summary.status = 'failed'; ctx.summary.reason = `运行被 ${ctx.interrupted} 中断`; }
+  if (ctx.interrupted && ctx.summary.status === 'completed') {
+    ctx.summary.warnings.push(`运行收尾时被 ${ctx.interrupted} 中断，但执行者的回答已经写完（摘要和完整内容都在），照常收下。`);
+  } else if (ctx.interrupted) { ctx.summary.status = 'failed'; ctx.summary.reason = `运行被 ${ctx.interrupted} 中断`; }
   markPartial(ctx.summary);
   const end = new Date();
   ctx.summary.finishedAt = end.toISOString();

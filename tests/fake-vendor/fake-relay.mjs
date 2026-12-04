@@ -1,5 +1,5 @@
 // Test double for the delegate-skills relays: writes result.json into --out-dir according to
-// FAKE_<KIND>_SCENARIO (ok | quota | stall | other | unavailable). Optional FAKE_<KIND>_WRITE=<relpath>
+// FAKE_<KIND>_SCENARIO (ok | quota | stall | other | unavailable | hang | answered-hang | half-hang). Optional FAKE_<KIND>_WRITE=<relpath>
 // makes an "ok" run create that file under --cd.
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -33,7 +33,11 @@ export function run(kind) {
   const w = process.env[`FAKE_${K}_WRITE`]; // written whatever the scenario, to model partial work
   if (w && argv.includes('--read-only')) scenario = 'other';
   if (w && !argv.includes('--read-only')) { mkdirSync(dirname(join(cd, w)), { recursive: true }); writeFileSync(join(cd, w), `written by ${kind}\n`); }
-  if (scenario === 'hang') { setInterval(() => {}, 1000); return; }
+  // answered-hang: the last message is in final.txt but the relay has not written result.json yet;
+  // half-hang: only the summary part made it. Both then hang until stopped.
+  if (scenario === 'answered-hang') writeFileSync(join(outDir, 'final.txt'), `<<<SUMMARY>>>\nkept ${kind}\n<<<FULL>>>\nfull ${kind}\n`);
+  if (scenario === 'half-hang') writeFileSync(join(outDir, 'final.txt'), `<<<SUMMARY>>>\nhalf ${kind}\n`);
+  if (scenario === 'hang' || scenario.endsWith('-hang')) { setInterval(() => {}, 1000); return; }
   const eventsPath = join(outDir, 'events.jsonl');
   const stderrPath = join(outDir, 'stderr.txt');
   writeFileSync(eventsPath, '');

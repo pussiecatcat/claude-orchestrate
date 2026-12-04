@@ -459,6 +459,50 @@ for (const signal of ['SIGINT', 'SIGTERM']) test(`${signal} stops the relay, wri
   } finally { try { p.kill('SIGKILL'); } catch {} }
 });
 
+async function interruptAfterAnswer(s, scenario, args) {
+  const p = spawn(process.execPath, [DISPATCH, ...args], { env: { ...s.env, FAKE_CODEX_SCENARIO: scenario } });
+  let stdout = '', stderr = '';
+  p.stdout.on('data', (d) => stdout += d);
+  p.stderr.on('data', (d) => stderr += d);
+  const exited = new Promise((r) => p.on('exit', (code) => r(code)));
+  const { readdirSync } = await import('node:fs');
+  try {
+    let ready = false;
+    for (let i = 0; i < 250 && !ready; i++) {
+      try {
+        const day = readdirSync(join(s.home, 'runs'))[0];
+        const id = readdirSync(join(s.home, 'runs', day))[0];
+        ready = existsSync(join(s.home, 'runs', day, id, 'codex/final.txt')) && existsSync(join(s.home, 'runs', day, id, 'codex/env.json'));
+      } catch { /* wait until the fake relay has answered */ }
+      if (!ready) await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(ready, stderr);
+    p.kill('SIGTERM');
+    await exited;
+    return JSON.parse(stdout);
+  } finally { try { p.kill('SIGKILL'); } catch {} }
+}
+
+test('a run stopped after the executor already answered in full keeps the answer', async () => {
+  const s = setup();
+  const summary = await interruptAfterAnswer(s, 'answered-hang', base(s, 'read-text', 'hard', ['--task', 'kept', '--exclude', 'gemini', '--exclude', 'deepseek']));
+  assert.equal(summary.status, 'completed');
+  assert.equal(summary.executor, 'codex');
+  assert.equal(summary.summary, 'kept codex');
+  assert.ok(summary.resultPath.endsWith('codex/final.txt'));
+  assert.ok(summary.warnings.some((w) => /SIGTERM/.test(w) && /照常收下/.test(w)));
+  assert.equal(readFileSync(summary.fullPath, 'utf8'), 'full codex\n');
+  assert.equal(JSON.parse(readFileSync(join(runDirOf(s, summary), 'summary.json'), 'utf8')).status, 'completed');
+});
+
+test('a run stopped with only half an answer still fails', async () => {
+  const s = setup();
+  const summary = await interruptAfterAnswer(s, 'half-hang', base(s, 'read-text', 'hard', ['--exclude', 'gemini', '--exclude', 'deepseek']));
+  assert.equal(summary.status, 'failed');
+  assert.match(summary.reason, /SIGTERM/);
+  assert.equal(summary.fullPath, null);
+});
+
 test('--help remains available in an executor environment', async () => {
   const s = setup();
   const help = await dispatch(['--help'], { ...s.env, ORCH_ROLE: 'executor' });
