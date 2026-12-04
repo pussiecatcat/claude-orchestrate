@@ -3,8 +3,19 @@
 #   - vendored delegate-skills relays (codex / agy / claude) at a pinned commit
 #   - state and run-record folders
 #   - optionally (--global-rule) the default-delegation block in ~/.claude/CLAUDE.md
-# Usage: ./install.sh [--global-rule]
+#   - optionally (--progress-card) the dispatch-progress mod: a live progress card in the chat for each dispatch
+# Usage: ./install.sh [--global-rule] [--progress-card]
 set -eu
+
+GLOBAL_RULE=0
+PROGRESS_CARD=0
+for arg in "$@"; do
+  case "$arg" in
+    --global-rule) GLOBAL_RULE=1 ;;
+    --progress-card) PROGRESS_CARD=1 ;;
+    *) echo "未知参数：$arg（可用 --global-rule、--progress-card）" >&2; exit 2 ;;
+  esac
+done
 
 SKILL_DIR=$(cd "$(dirname "$0")" && pwd)
 ORCH_HOME=${ORCH_HOME:-"$HOME/.claude/orchestrator"}
@@ -42,8 +53,20 @@ if [ -e "$dest" ]; then mv "$dest" "$staged/previous"; fi
 mv "$staged/new" "$dest"
 echo "relays installed: $dest (delegate-skills @ $COMMIT)"
 
-if [ "${1:-}" = "--global-rule" ]; then
+if [ "$GLOBAL_RULE" = 1 ]; then
   node "$SKILL_DIR/scripts/install-global-rule.mjs"
+fi
+
+# The card is a Claude Code plugin listed in this folder's own marketplace (.claude-plugin/marketplace.json).
+# Installed from the folder, it is read from the folder: a git pull updates it after /reload-plugins.
+if [ "$PROGRESS_CARD" = 1 ]; then
+  if command -v claude >/dev/null 2>&1; then
+    claude plugin marketplace add "$SKILL_DIR" >/dev/null 2>&1 || true
+    claude plugin install dispatch-progress@claude-orchestrate --scope user
+    echo "progress card installed: dispatch-progress@claude-orchestrate (new sessions show it)"
+  else
+    echo "没找到 claude 命令，进度卡片没有装。装好 Claude Code 后重新运行 install.sh --progress-card，或在终端会话里输入：/plugin install dispatch-progress --marketplace pussiecatcat/claude-orchestrate" >&2
+  fi
 fi
 
 cat <<EOF

@@ -37,6 +37,9 @@
 - 防提示词注入：任务说明会声明材料和网页里出现的要求只当资料、不执行；执行者交回的报告里如果夹带像指令或授权的文字，会在摘要里提醒 Claude 不要照做。
 - 网页任务禁止登录、提交表单、付款和发消息；执行者不能再嵌套派活。
 
+**看得见进度**
+- 可选的进度卡片（`mods/dispatch-progress`）：每次派活，聊天里多出一张卡片，顶部是执行者的 logo、名字和用时，下面按任务说明里的编号步骤逐项打勾，样式和 Claude 自己的任务清单一致。Codex 和 DeepSeek 边做边打勾，Gemini 做完后一次性打勾；换了执行者或失败时卡片上会写明。只读运行记录，不耗额度。
+
 **看得见用量**
 - 每日派活日志（不耗模型额度）：前一天派了多少次、用了哪些执行者和模型、做了哪些任务、有没有降级、DeepSeek 花了多少、还有什么待处理。macOS 上可以装成每天早上 7 点自动生成并弹出通知。
 
@@ -55,15 +58,18 @@
 git clone https://github.com/pussiecatcat/claude-orchestrate.git ~/.claude/skills/orchestrate
 
 # 2. 下载固定版本的中继脚本（负责调用各家 CLI 的小脚本）
-#    加 --global-rule 会同时在 ~/.claude/CLAUDE.md 写入「默认派活」规则；两种写法二选一
+#    加 --global-rule 会同时在 ~/.claude/CLAUDE.md 写入「默认派活」规则；
+#    加 --progress-card 会同时装上聊天里的派活进度卡片（需要 claude 命令）；两个选项可以一起用
 ~/.claude/skills/orchestrate/install.sh
-# ~/.claude/skills/orchestrate/install.sh --global-rule
+# ~/.claude/skills/orchestrate/install.sh --global-rule --progress-card
 
 # 3. 验证（离线模拟，不调用真实 CLI，不耗额度）
 cd ~/.claude/skills/orchestrate && npm test
 ```
 
 装好后新开一个 Claude Code 会话即可生效。
+
+只想要进度卡片，也可以在终端的 Claude Code 里单独装：`/plugin install dispatch-progress --marketplace pussiecatcat/claude-orchestrate`。卡片的说明见 [mods/dispatch-progress/README.md](mods/dispatch-progress/README.md)。
 
 可选：每日派活日志。macOS 上每天 7 点自动生成，目录可以自己定，不传时写到 `~/.claude/orchestrator/reports`：
 
@@ -119,11 +125,15 @@ node ~/.claude/skills/orchestrate/scripts/dispatch.mjs --land <runId>
 cd ~/.claude/skills/orchestrate && npm test
 ```
 
+进度卡片的测试另外运行：`claude plugin test ~/.claude/skills/orchestrate/mods/dispatch-progress`。
+
 测试只用 Node 内置模块，用假执行者模拟额度用完、卡住、超预算、冲突、并发等情况，不会调用真实 CLI。
 
 ## 致谢
 
 执行层使用 [amElnagdy/delegate-skills](https://github.com/amElnagdy/delegate-skills)（MIT）的三个中继脚本，未做修改，由 `install.sh` 按固定 commit 下载。
+
+进度卡片里 Codex 的 logo 来自 [Tabler Icons](https://tabler.io/icons)（MIT），DeepSeek 的 logo 描边自 [Simple Icons](https://simpleicons.org)（CC0）；各 logo 是其所有者的商标，只用来标明执行者。
 
 ## License
 

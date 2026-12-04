@@ -103,3 +103,51 @@ test('daily-report installer writes absolute paths and includes node directory i
   assert.ok(plist.includes(`<string>${realpathSync(dir)}/relative-reports</string>`));
   assert.ok(plist.includes(`<string>${bin}:/usr/bin:/bin:/usr/sbin:/sbin</string>`));
 });
+
+test('installer refuses an unknown option before touching anything', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { existsSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const dir = mkdtempSync(join(tmpdir(), 'orch-args-'));
+  assert.throws(() => execFileSync('/bin/sh', [fileURLToPath(new URL('../install.sh', import.meta.url)), '--global-rules'], { env: { ...process.env, ORCH_HOME: join(dir, 'home') }, stdio: 'pipe' }),
+    (err) => err.status === 2 && /未知参数：--global-rules/.test(err.stderr.toString()));
+  assert.equal(existsSync(join(dir, 'home')), false);
+});
+
+test('--progress-card adds this folder as a marketplace and installs the card at user scope; without claude it says how', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { chmodSync, mkdirSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const dir = mkdtempSync(join(tmpdir(), 'orch-card-')), bin = join(dir, 'bin'), log = join(dir, 'claude.log');
+  mkdirSync(bin);
+  const put = (name, body) => { writeFileSync(join(bin, name), '#!/bin/sh\nset -eu\n' + body); chmodSync(join(bin, name), 0o755); };
+  put('node', `exec '${process.execPath}' "$@"\n`);
+  put('git', 'if [ "$1" = clone ]; then\n mkdir -p "$4/skills"\n for k in codex agy claude; do mkdir -p "$4/skills/$k-delegate"; done\n echo MIT > "$4/LICENSE"\nfi\n');
+  const script = fileURLToPath(new URL('../install.sh', import.meta.url));
+  const skillDir = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
+  const env = { ...process.env, PATH: bin + ':/usr/bin:/bin', ORCH_HOME: join(dir, 'home') };
+
+  const without = execFileSync('/bin/sh', [script, '--progress-card'], { env, stdio: 'pipe', encoding: 'utf8' });
+  assert.ok(!without.includes('progress card installed'));
+
+  put('claude', `echo "$*" >> '${log}'\n`);
+  const out = execFileSync('/bin/sh', [script, '--progress-card'], { env, encoding: 'utf8' });
+  assert.ok(out.includes('progress card installed'));
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), [
+    `plugin marketplace add ${skillDir}`,
+    'plugin install dispatch-progress@claude-orchestrate --scope user',
+  ]);
+});
+
+test('the marketplace file lists the card at the folder the repository ships it in', async () => {
+  const { existsSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const market = JSON.parse(readFileSync(join(root, '.claude-plugin/marketplace.json'), 'utf8'));
+  assert.equal(market.name, 'claude-orchestrate');
+  const entry = market.plugins.find((p) => p.name === 'dispatch-progress');
+  assert.ok(entry);
+  const manifest = JSON.parse(readFileSync(join(root, entry.source, '.claude-plugin/plugin.json'), 'utf8'));
+  assert.equal(manifest.name, 'dispatch-progress');
+  assert.ok(existsSync(join(root, entry.source, 'hooks/register.tsx')));
+});

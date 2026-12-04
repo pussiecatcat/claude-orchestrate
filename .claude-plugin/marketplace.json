@@ -1,0 +1,11 @@
+{
+  "name": "claude-orchestrate",
+  "owner": { "name": "pussiecatcat" },
+  "plugins": [
+    {
+      "name": "dispatch-progress",
+      "source": "./mods/dispatch-progress",
+      "description": "派活给 Codex / Gemini / DeepSeek 时，在聊天里显示一张实时进度卡片"
+    }
+  ]
+}

@@ -1,3 +1,4 @@
 node_modules/
 *.tmp-*
 .orch/
+mods/*/.claude-plugin/types/

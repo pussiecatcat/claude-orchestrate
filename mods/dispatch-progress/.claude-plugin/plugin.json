@@ -1,0 +1,7 @@
+{
+  "name": "dispatch-progress",
+  "version": "0.2.0",
+  "description": "派活给 Codex / Gemini / DeepSeek 时，在聊天里显示一张实时进度卡片",
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}
