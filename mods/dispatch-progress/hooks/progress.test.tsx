@@ -43,6 +43,10 @@ test('variables the command sets and a cd before the call are followed', () => {
   expect(bare?.relative).toBe(true)
   expect(dispatchCall('node dispatch.mjs --brief "$(pwd)/b.md" --task t', '/Users/me')?.brief).toBe(null)
   expect(joinPath('/a/b', '../c/./d')).toBe('/a/c/d')
+  // 2026-12-04, with stderr sent to a file too.
+  const d = dispatchCall('cd ~ && O="/Users/me/Desktop/DSP 期末 mini/.orch/styleD"; node ~/.claude/skills/orchestrate/scripts/dispatch.mjs --type code --level hard --brief "$O/brief-1.md" --cd "/Users/me/Desktop/DSP 期末 mini" --task style-d --timeout 2h > "$O/r1.json" 2>"$O/r1.err"; echo "exit $?"', '/Users/me')
+  expect(d?.brief).toBe('/Users/me/Desktop/DSP 期末 mini/.orch/styleD/brief-1.md')
+  expect(d?.task).toBe('style-d')
 })
 
 test('a run folder is this call\'s by its brief and --task, or by --task alone when the brief cannot be read', () => {
